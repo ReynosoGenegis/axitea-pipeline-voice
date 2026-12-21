@@ -188,7 +188,7 @@
                         </label>
                         <input type="file" id="inputAudioRisposte" accept="audio/*,.webm,.mp3,.m4a,.wav,.ogg" style="display: none;" onchange="inviaAudioRisposte(this)">
 
-                        <label>Voce Live · REL 1.7
+                        <label>Voce Live · REL 1.8
                             <select id="liveVoiceMode">
                                 <option value="server" {% if local_transcription %}selected{% else %}disabled{% endif %}>Server {% if not local_transcription %}(non installato){% endif %}</option>
                                 <option value="browser" {% if not local_transcription %}selected{% endif %}>Browser</option>
@@ -238,6 +238,8 @@
                     <div id="liveStatus" role="status" style="margin-top:12px; font-weight:600;"></div>
                     <div id="liveAnswerControls" style="margin-top:10px;">
                         <label for="liveAnswer">Risposta riconosciuta (modificabile)</label>
+                        <div id="voiceWarning" role="status"></div>
+                        <button type="button" class="btn-voice" style="background:#2478ad" onclick="leggiDomandaCorrente()">Ripeti domanda</button>
                         <textarea id="liveAnswer" rows="2" placeholder="Parla o usa il microfono della tastiera" oninput="stopLiveRecognition(); aggiornaRispostaLive(this.value)"></textarea>
                         <button type="button" class="btn-voice" onclick="riattivaAscoltoLive()" style="background:#2478ad; margin-top:8px;">🎤 Ascolta</button>
                         <button type="button" class="btn-voice" id="liveSubmit" style="display:none;background:#2478ad" onclick="liveServer.submit()">Trascrivi ora</button>
@@ -716,12 +718,7 @@ async function avviaIntervistaLive() {
     liveUsesServer = document.getElementById('liveVoiceMode').value === 'server';
     document.getElementById('liveVoiceMode').disabled = true;
     document.getElementById('liveSubmit').style.display = liveUsesServer ? 'inline-block' : 'none';
-    document.getElementById('liveModeBadge').textContent = liveUsesServer ? 'SERVER 1.7' : 'BROWSER 1.7';
-    if (liveUsesServer && !await apriMicrofonoLive()) {
-        if (intervistaAttiva && liveMode === 'speech' && indiceDomanda === 0)
-            document.getElementById('testoDomandaCorrente').textContent = DOMANDE_INTERVISTA[0].domanda;
-        return;
-    }
+    document.getElementById('liveModeBadge').textContent = liveUsesServer ? 'SERVER 1.8' : 'BROWSER 1.8';
     leggiDomandaCorrente();
 }
 
@@ -790,24 +787,36 @@ function leggiDomandaCorrente() {
         if (generation !== liveSpeechGeneration || !intervistaAttiva) return;
         let completed = false;
         let timer = null;
-        const pronta = () => {
+        const pronta = async () => {
             if (completed || generation !== liveSpeechGeneration || !intervistaAttiva) return;
             completed = true;
             clearTimeout(timer);
             voceAssistenteAttiva = false;
             if (liveMode === 'speech') {
+                if (liveUsesServer && !await apriMicrofonoLive()) return;
                 liveStatus('Rispondi oppure tocca Ascolta.');
                 avviaAscoltoLive(200);
             } else liveStatus('Rispondi alla domanda, poi premi Successivo.');
         };
-        if (!window.speechSynthesis) { pronta(); return; }
+        document.getElementById('voiceWarning').textContent = '';
+        if (!window.speechSynthesis) {
+            document.getElementById('voiceWarning').textContent = 'Lettura vocale non disponibile nel browser.';
+            pronta();
+            return;
+        }
         window.speechSynthesis.cancel();
         try {
+            if (window.speechSynthesis.paused) window.speechSynthesis.resume();
             const utterance = new SpeechSynthesisUtterance(domanda.domanda);
             utterance.lang = 'it-IT';
             window.liveUtterance = utterance;
             utterance.onend = pronta;
-            utterance.onerror = pronta;
+            utterance.onerror = () => {
+                if (!completed && generation === liveSpeechGeneration) {
+                    document.getElementById('voiceWarning').textContent = 'Lettura interrotta. Tocca Ripeti domanda.';
+                }
+                pronta();
+            };
             timer = setTimeout(() => {
                 if (generation === liveSpeechGeneration && !completed) {
                     window.speechSynthesis.cancel();

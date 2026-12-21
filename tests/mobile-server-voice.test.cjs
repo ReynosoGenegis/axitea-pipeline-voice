@@ -129,7 +129,7 @@ function simulation(options = {}) {
     return {
         run, advance, element, navigator, requests,
         get streamCount() { return streamCount; }, get stoppedTracks() { return stoppedTracks; },
-        get captures() { return captures; }, get browserSpeechStarts() { return browserSpeechStarts; },
+        get speaking() { return speaking; }, get captures() { return captures; }, get browserSpeechStarts() { return browserSpeechStarts; },
         allowMicrophone() { options.permissionDenied = false; },
         queue(response) { responses.push(typeof response === 'string' ? {testo: response} : response); },
         async say(response) {
@@ -282,5 +282,19 @@ for (const live of [true, false]) {
         assert.equal(sim.browserSpeechStarts, 0);
         sim.run(live ? 'annullaIntervistaLive()' : 'annullaIntervista()');
         assert.equal(sim.stoppedTracks, 2);
+    });
+}
+
+for (const live of [true, false]) {
+    test((live ? 'Live' : 'Mobile') + ': prima domanda al tocco, microfono solo dopo la lettura', async () => {
+        const sim = simulation({live});
+        sim.element('liveVoiceMode').value = 'server';
+        sim.run(live ? 'avviaIntervistaLive()' : 'iniziaIntervista()');
+        assert.ok(sim.speaking?.text);
+        await sim.advance(200);
+        assert.equal(sim.streamCount, 0);
+        await sim.advance(400);
+        assert.equal(sim.streamCount, 1);
+        assert.equal(sim.captures, 1);
     });
 }

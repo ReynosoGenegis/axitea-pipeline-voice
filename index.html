@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#2c3e50">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <title>Pipeline Vocale Axitea v1.7</title>
+    <title>Pipeline Vocale Axitea v1.8</title>
     <style>
         * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
         body { margin: 0; background: #1a252f; color: #ecf0f1; min-height: 100vh; display: flex; flex-direction: column; }
@@ -142,8 +142,8 @@
 <body>
 
     <header>
-        <h1>🎙️ Pipeline Vocale Axitea v1.7</h1>
-        <span class="badge-offline">REL 1.7</span>
+        <h1>🎙️ Pipeline Vocale Axitea v1.8</h1>
+        <span class="badge-offline">REL 1.8</span>
     </header>
 
     <div class="container">
@@ -183,6 +183,7 @@
             </div>
 
             <div id="recordingControls" style="display: none;">
+                <div id="voiceWarning" role="status"></div>
                 <div class="mic-hw-bar">
                     <span id="micHwBarText">⏳ Inizializzazione microfono...</span>
                     <button type="button" class="btn-mini-mic" onclick="riattivaMicManuale()">🎤 Riattiva Mic</button>
@@ -284,10 +285,10 @@
 
     </div>
 
-    <footer><a href="/dashboard" style="color:#95a5a6">Torna alla dashboard</a> &bull; Release 1.7</footer>
+    <footer><a href="/dashboard" style="color:#95a5a6">Torna alla dashboard</a> &bull; Release 1.8</footer>
 
 <script>
-const APP_VERSION = "1.7";
+const APP_VERSION = "1.8";
 let recognitionEnabled = false;
 const mobileSpeechSession = new PipelineSpeechSession();
 const serverVoice = new MobileServerVoice();
@@ -679,25 +680,48 @@ function leggiTestoMobile(testo, badge, testoPronto) {
     mobileSpeechSession.pause(() => {
         if (generation !== mobileSpeechGeneration || !['INTERVIEW', 'ASK_FILENAME'].includes(faseCorrente)) return;
         let completed = false;
-        const pronta = () => {
+        const pronta = async () => {
             if (completed || generation !== mobileSpeechGeneration) return;
             completed = true;
             clearTimeout(turnoTimer);
             assistenteStaParlando = false;
+            if (serverMode) {
+                badge.textContent = 'Attivazione microfono...';
+                try { await serverVoice.open(); }
+                catch (error) {
+                    if (generation !== mobileSpeechGeneration) return;
+                    recognitionEnabled = false;
+                    badge.textContent = 'Microfono non disponibile';
+                    setMicHwBar(error.message + ' Tocca Riattiva mic per riprovare.', '#e74c3c');
+                    return;
+                }
+                if (generation !== mobileSpeechGeneration || document.hidden) return;
+            }
             badge.className = 'status-badge status-listening';
             badge.textContent = testoPronto;
             avviaAscoltoComandi(serverMode ? 0 : 200);
         };
-        if (!window.speechSynthesis) { pronta(); return; }
+        document.getElementById('voiceWarning').textContent = '';
+        if (!window.speechSynthesis) {
+            document.getElementById('voiceWarning').textContent = 'Lettura vocale non disponibile nel browser.';
+            pronta();
+            return;
+        }
         window.speechSynthesis.cancel();
         try {
+            if (window.speechSynthesis.paused) window.speechSynthesis.resume();
             const utterance = new SpeechSynthesisUtterance(testo);
             utterance.lang = 'it-IT';
             const voce = getVoceItaliana();
             if (voce) utterance.voice = voce;
             window.currentUtterance = utterance;
             utterance.onend = pronta;
-            utterance.onerror = pronta;
+            utterance.onerror = () => {
+                if (!completed && generation === mobileSpeechGeneration) {
+                    document.getElementById('voiceWarning').textContent = 'Lettura interrotta. Tocca Ripeti domanda.';
+                }
+                pronta();
+            };
             turnoTimer = setTimeout(() => {
                 if (generation === mobileSpeechGeneration && !completed) {
                     window.speechSynthesis.cancel();
@@ -836,21 +860,6 @@ async function iniziaIntervista() {
     faseCorrente = 'INTERVIEW';
     document.getElementById('startControls').style.display = 'none';
     document.getElementById('recordingControls').style.display = 'block';
-    if (serverMode) {
-        setMicHwBar('Richiesta microfono per la trascrizione sul server...', '#f39c12');
-        try { await serverVoice.open(); }
-        catch (error) {
-            if (generation !== interviewGeneration) return;
-            recognitionEnabled = false;
-            assistenteStaParlando = false;
-            document.getElementById('questionText').textContent = DOMANDE[indice].domanda;
-            document.getElementById('statusBadge').textContent = 'Microfono non disponibile';
-            document.getElementById('manualFieldOverride').value = '';
-            setMicHwBar(error.message + ' Tocca Riattiva mic per riprovare.', '#e74c3c');
-            return;
-        }
-        if (generation !== interviewGeneration || faseCorrente !== 'INTERVIEW') return;
-    }
     if (!recordingMode) {
         setMicHwBar('Attendi la domanda...', '#f39c12');
     } else {
