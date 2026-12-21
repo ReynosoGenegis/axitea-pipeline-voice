@@ -150,16 +150,63 @@ function normalizzaNumero(str) {
     return isNaN(n) ? "" : String(n);
 }
 
+function numeroItaliano(parole) {
+    const testo = parole.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\s-]/g, '');
+    const unita = ['zero', 'uno', 'due', 'tre', 'quattro', 'cinque', 'sei', 'sette', 'otto', 'nove', 'dieci', 'undici', 'dodici', 'tredici', 'quattordici', 'quindici', 'sedici', 'diciassette', 'diciotto', 'diciannove'];
+    const decine = ['venti', 'trenta', 'quaranta', 'cinquanta', 'sessanta', 'settanta', 'ottanta', 'novanta'];
+    const diretto = unita.indexOf(testo);
+    if (diretto >= 0) return diretto;
+    if (testo === 'una' || testo === 'un') return 1;
+
+    const migliaia = testo.match(/^(.*?)(mille|mila)(.*)$/);
+    if (migliaia) {
+        const prima = migliaia[1] ? numeroItaliano(migliaia[1]) : 1;
+        const dopo = migliaia[3] ? numeroItaliano(migliaia[3]) : 0;
+        return prima === null || dopo === null ? null : prima * 1000 + dopo;
+    }
+    const centinaia = testo.match(/^(.*?)(cento|cent(?=ott))(.*)$/);
+    if (centinaia) {
+        const prima = centinaia[1] ? numeroItaliano(centinaia[1]) : 1;
+        const dopo = centinaia[3] ? numeroItaliano(centinaia[3]) : 0;
+        return prima === null || dopo === null || prima > 9 || dopo >= 100 ? null : prima * 100 + dopo;
+    }
+    for (let i = 0; i < decine.length; i++) {
+        const decina = decine[i];
+        if (testo === decina) return (i + 2) * 10;
+        for (let j = 1; j <= 9; j++) {
+            const prefisso = j === 1 || j === 8 ? decina.slice(0, -1) : decina;
+            if (testo === prefisso + unita[j]) return (i + 2) * 10 + j;
+        }
+    }
+    return null;
+}
+
+function importoDaParole(segmento) {
+    const s = segmento.trim().toLowerCase();
+    const cifre = s.match(/\d+(?:[.,]\d+)*/g);
+    if (cifre?.length === 1) return normalizzaNumero(cifre[0]);
+    const parole = s.replace(/[.,!?;:]/g, ' ').split(/\s+/).filter(Boolean);
+    for (let i = 0; i < parole.length; i++) {
+        const valore = numeroItaliano(parole.slice(i).join(' '));
+        if (valore !== null) return String(valore);
+    }
+    return '';
+}
+
 
 function estraiTreImporti(testoCanone) {
     if (!testoCanone) return ["", "", ""];
     let s = testoCanone.toLowerCase();
-    s = s.replace(/\bzero\s*euro\b/g, " 0 ");
     s = s.replace(/\b(zero|nessuno|niente)\b/g, " 0 ");
     s = s.replace(/(\d+(?:[.,]\d+)?)\s*mila\b/g, (_, num) => {
         const val = parseFloat(num.replace(",", "."));
         return isNaN(val) ? num : ` ${val * 1000} `;
     });
+    const segmenti = s.split(/€|\beuro\b/);
+    if (segmenti.length > 1) {
+        const valoriSegmenti = segmenti.map(importoDaParole).filter(v => v !== '');
+        if (valoriSegmenti.length >= 2) return [valoriSegmenti[0] || '0', valoriSegmenti[1] || '0', valoriSegmenti[2] || '0'];
+    }
     s = s.replace(/€|euro/g, " ");
 
     const matches = s.match(/\d+(?:[.,]\d+)*/g) || [];

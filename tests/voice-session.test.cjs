@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const root = path.resolve(__dirname, '..');
 const sessionCode = fs.readFileSync(path.join(root, 'static/voice-session.js'), 'utf8');
 const fieldsCode = fs.readFileSync(path.join(root, 'static/voice-fields.js'), 'utf8');
+const serverVoiceCode = fs.readFileSync(path.join(root, 'static/mobile-server-voice.js'), 'utf8');
 
 const platforms = {
     'Chrome iPhone': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) CriOS/130.0 Mobile Safari/604.1',
@@ -98,7 +99,7 @@ function browser(userAgent, options = {}) {
     };
     const context = vm.createContext({window, document, navigator: {userAgent, platform: 'iPhone'},
         SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } }, setTimeout, clearTimeout, console, alert() {}});
-    vm.runInContext(sessionCode + '\n' + fieldsCode, context);
+    vm.runInContext(sessionCode + '\n' + fieldsCode + '\n' + serverVoiceCode, context);
     return {
         context, element, advance, window, document, recognitionAttempts,
         get active() { return physical; },

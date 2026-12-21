@@ -11,8 +11,7 @@ from datetime import datetime, date
 from docx import Document
 from io import BytesIO
 from gtts import gTTS
-from google import genai
-from google.genai import types
+from voice_transcription import model_ready, transcribe_audio, TranscriptionBusy
 from pydantic import BaseModel, Field
 from typing import Optional
 
@@ -240,7 +239,7 @@ def dashboard():
 def intervista_mobile():
     if 'utente' not in session:
         return redirect(url_for('index'))
-    return render_template("index.html", domande_vocale=DOMANDE_PIPELINE)
+    return render_template("index.html", domande_vocale=DOMANDE_PIPELINE, local_transcription=model_ready())
 
 @app.route("/logout")
 def logout():
@@ -293,6 +292,8 @@ def analizza_audio():
     print(f"[DEBUG AUDIO] File salvato: {temp_path} ({dimensione_kb} KB)")
 
     try:
+        from google import genai
+        from google.genai import types
         client = genai.Client()
         uploaded = client.files.upload(file=temp_path)
 
@@ -354,6 +355,8 @@ def trascrivi_risposta():
     if not data or len(data) > 5 * 1024 * 1024:
         return jsonify({"success": False, "error": "Audio vuoto o troppo grande"}), 400
     try:
+        from google import genai
+        from google.genai import types
         client = genai.Client()
         response = client.models.generate_content(
             model=os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
@@ -366,6 +369,31 @@ def trascrivi_risposta():
     except Exception as error:
         print(f"Errore trascrizione risposta: {error}")
         return jsonify({"success": False, "error": "Trascrizione AI non disponibile. Riprova o usa la tastiera."}), 502
+
+@app.route("/trascrivi_risposta_locale", methods=["POST"])
+def trascrivi_risposta_locale():
+    if 'utente' not in session:
+        return jsonify({"success": False, "error": "Sessione scaduta"}), 401
+    if not model_ready():
+        return jsonify({"success": False, "error": "Motore vocale locale non installato sul server."}), 503
+    audio = request.files.get("audio")
+    if not audio:
+        return jsonify({"success": False, "error": "Audio mancante"}), 400
+    if audio.mimetype not in {"audio/mp4", "audio/webm", "audio/ogg", "audio/wav", "audio/mpeg"}:
+        return jsonify({"success": False, "error": "Formato audio non supportato"}), 415
+    data = audio.stream.read(5 * 1024 * 1024 + 1)
+    if not data or len(data) > 5 * 1024 * 1024:
+        return jsonify({"success": False, "error": "Audio vuoto o troppo grande"}), 400
+    try:
+        return jsonify({"success": True, "testo": transcribe_audio(data)})
+    except TranscriptionBusy as error:
+        return jsonify({"success": False, "error": str(error)}), 429
+    except ValueError as error:
+        return jsonify({"success": False, "error": str(error)}), 400
+    except Exception:
+        app.logger.exception("Errore trascrizione locale")
+        return jsonify({"success": False, "error": "Trascrizione locale non riuscita. Riprova o usa la tastiera."}), 502
+
 
 @app.route("/salva_dati_mobile", methods=["POST"])
 def salva_dati_mobile():

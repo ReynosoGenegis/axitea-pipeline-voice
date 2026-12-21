@@ -72,13 +72,29 @@ class PipelineSpeechSession {
         this.notify(request, 'waiting', 'Attivazione del microfono...');
         recognition.onstart = () => {
             if (!current()) return;
+            this.notify(request, 'listening', 'Servizio vocale attivo: parla ora.');
+            this.watch(attempt, 12000);
+        };
+        recognition.onaudiostart = () => {
+            if (!current()) return;
             this.notify(request, 'listening', 'Microfono attivo: parla ora.');
-            this.watch(attempt, 20000);
+            this.watch(attempt, 12000);
+        };
+        recognition.onspeechstart = () => {
+            if (!current()) return;
+            this.notify(request, 'listening', 'Voce rilevata: attendo la trascrizione.');
+            this.watch(attempt, 15000);
+        };
+        recognition.onaudioend = () => {
+            if (!current()) return;
+            attempt.audioEnded = true;
+            this.notify(request, 'waiting', 'Audio terminato. Attendo il risultato...');
+            this.watch(attempt, 2500);
         };
         recognition.onresult = event => {
             if (!current()) return;
             this.failures = 0;
-            this.watch(attempt, 20000);
+            this.watch(attempt, attempt.audioEnded ? 2500 : 15000);
             request.onResult(event);
         };
         recognition.onerror = event => {
