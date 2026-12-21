@@ -139,6 +139,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <script defer src="/static/pwa.js"></script>
     <script src="/static/voice-fields.js"></script>
+    <script src="/static/voice-session.js"></script>
 </head>
 <body class="body-dashboard">
 
@@ -231,7 +232,7 @@
                     <div id="liveAnswerControls" style="margin-top:10px;">
                         <label for="liveAnswer">Risposta riconosciuta (modificabile)</label>
                         <textarea id="liveAnswer" rows="2" placeholder="Parla o usa il microfono della tastiera" oninput="stopLiveRecognition(); aggiornaRispostaLive(this.value)"></textarea>
-                        <button type="button" class="btn-voice" onclick="avviaAscoltoLive()" style="background:#2478ad; margin-top:8px;">🎤 Ascolta</button>
+                        <button type="button" class="btn-voice" onclick="riattivaAscoltoLive()" style="background:#2478ad; margin-top:8px;">🎤 Ascolta</button>
                     </div>
                 </div>
                 
@@ -382,7 +383,6 @@ let mediaRecorder = null;
 let audioChunks = [];
 let indiceDomanda = 0;
 let annullato = false;
-let commandRecDesktop = null;
 let intervistaAttiva = false;
 let voceAssistenteAttiva = false;
 
@@ -586,11 +586,9 @@ function elaboraBlobAudio(fileOBlob, nomeFile) {
 // --- INTERVISTA GUIDATA: DETTATURA IN DIRETTA O REGISTRAZIONE PER AI ---
 let liveMode = null;
 let liveAnswers = {};
-let liveRecognitionGeneration = 0;
 let liveSpeechGeneration = 0;
 let liveStream = null;
-let liveRecognitionRunning = false;
-let liveRecognitionWanted = false;
+const liveSpeechSession = new PipelineSpeechSession();
 let liveOriginalFields = new Map();
 let liveAudioFinalizing = false;
 
@@ -599,13 +597,7 @@ function liveStatus(text) {
 }
 
 function stopLiveRecognition() {
-    liveRecognitionWanted = false;
-    liveRecognitionRunning = false;
-    liveRecognitionGeneration++;
-    if (commandRecDesktop) {
-        try { commandRecDesktop.abort(); } catch (error) {}
-        commandRecDesktop = null;
-    }
+    liveSpeechSession.pause();
 }
 
 function aggiornaRispostaLive(value) {
@@ -634,80 +626,46 @@ function aggiornaRispostaLive(value) {
     }
 }
 
-function avviaAscoltoLive() {
-    if (!intervistaAttiva || liveMode !== 'speech' || liveRecognitionRunning || voceAssistenteAttiva || document.hidden) return;
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec || !window.isSecureContext) {
-        liveStatus('Riconoscimento web non disponibile. Tocca il campo risposta e usa il microfono della tastiera.');
-        return;
-    }
-    const generation = ++liveRecognitionGeneration;
-    const recognition = new SpeechRec();
-    commandRecDesktop = recognition;
-    liveRecognitionWanted = true;
-    liveRecognitionRunning = true;
-    recognition.lang = 'it-IT';
-    recognition.continuous = true;
-    recognition.interimResults = true;
+function avviaAscoltoLive(delay = 0) {
+    if (!intervistaAttiva || liveMode !== 'speech' || voceAssistenteAttiva || document.hidden) return;
     const input = document.getElementById('liveAnswer');
-    const previous = input.value.trim();
-    let receivedFinal = false;
-    recognition.onstart = () => {
-        if (generation === liveRecognitionGeneration) liveStatus('Microfono attivo: parla ora.');
-    };
-    recognition.onresult = event => {
-        if (generation !== liveRecognitionGeneration || !intervistaAttiva || voceAssistenteAttiva) return;
-        const results = Array.from(event.results);
-        const text = results.map(result => result[0].transcript.trim()).filter(Boolean).join(' ');
-        const final = results.length && results.every(result => result.isFinal);
-        receivedFinal = receivedFinal || final;
-        let command = null;
-        let answer = text;
-        if (final) {
-            const match = text.match(/(?:^|\s)(successiv[oa]|avanti|salta|precedente|indietro|termina|fine intervista)[.!?,\s]*$/i);
-            if (match) {
-                command = match[1].toLowerCase();
-                answer = text.slice(0, match.index).trim().replace(/[.,!?]+$/, '');
+    let previous = input.value.trim();
+    liveSpeechSession.listen({
+        onAttempt: () => { previous = input.value.trim(); },
+        onState: (state, message) => liveStatus(message),
+        onResult: event => {
+            if (!intervistaAttiva || voceAssistenteAttiva) return;
+            const results = Array.from(event.results);
+            const text = results.map(result => result[0].transcript.trim()).filter(Boolean).join(' ');
+            const final = results.length && results.every(result => result.isFinal);
+            let command = null;
+            let answer = text;
+            if (final) {
+                const match = text.match(/(?:^|\s)(successiv[oa]|avanti|salta|precedente|indietro|termina|fine intervista)[.!?,\s]*$/i);
+                if (match) {
+                    command = match[1].toLowerCase();
+                    answer = text.slice(0, match.index).trim().replace(/[.,!?]+$/, '');
+                }
+            }
+            input.value = [previous, answer].filter(Boolean).join(' ');
+            aggiornaRispostaLive(input.value);
+            if (command) {
+                if (/^(successiv[oa]|avanti|salta)$/.test(command)) prossimaDomandaLive();
+                else if (/^(precedente|indietro)$/.test(command)) domandaPrecedenteLive();
+                else terminaIntervistaLive();
+            } else if (final) {
+                liveStatus('Risposta riconosciuta. Puoi proseguire o pronunciare altro.');
             }
         }
-        input.value = [previous, answer].filter(Boolean).join(' ');
-        aggiornaRispostaLive(input.value);
-        if (command) {
-            if (/^(successiv[oa]|avanti|salta)$/.test(command)) prossimaDomandaLive();
-            else if (/^(precedente|indietro)$/.test(command)) domandaPrecedenteLive();
-            else terminaIntervistaLive();
-        } else if (final) {
-            liveStatus('Risposta riconosciuta. Controlla il campo, oppure pronuncia altro.');
-        }
-    };
-    recognition.onerror = event => {
-        if (generation !== liveRecognitionGeneration) return;
-        liveRecognitionWanted = false;
-        liveRecognitionRunning = false;
-        if (event.error === 'aborted') return;
-        const message = event.error === 'no-speech' ? 'Nessuna parola rilevata.' : 'Riconoscimento: ' + event.error + '.';
-        liveStatus(message + ' Tocca Ascolta oppure usa la dettatura della tastiera.');
-    };
-    recognition.onend = () => {
-        if (generation !== liveRecognitionGeneration) return;
-        liveRecognitionRunning = false;
-        commandRecDesktop = null;
-        if (liveRecognitionWanted && !document.hidden && receivedFinal) {
-            liveRecognitionWanted = false;
-            setTimeout(() => {
-                if (generation === liveRecognitionGeneration) avviaAscoltoLive();
-            }, 350);
-        } else if (liveRecognitionWanted && !document.hidden) {
-            liveRecognitionWanted = false;
-            liveStatus('Ascolto terminato. Tocca Ascolta per continuare oppure Successivo.');
-        }
-    };
-    try { recognition.start(); }
-    catch (error) {
-        liveRecognitionRunning = false;
-        liveRecognitionWanted = false;
-        liveStatus('Impossibile avviare il riconoscimento. Tocca Ascolta o usa la tastiera.');
-    }
+    }, delay);
+}
+
+function riattivaAscoltoLive() {
+    if (!intervistaAttiva || liveMode !== 'speech') return;
+    liveSpeechGeneration++;
+    voceAssistenteAttiva = false;
+    window.speechSynthesis?.cancel();
+    avviaAscoltoLive();
 }
 
 function preparaIntervistaLive(mode) {
@@ -785,39 +743,43 @@ function leggiDomandaCorrente() {
         terminaIntervistaLive();
         return;
     }
-    stopLiveRecognition();
     const generation = ++liveSpeechGeneration;
     const domanda = DOMANDE_INTERVISTA[indiceDomanda];
     document.getElementById('testoDomandaCorrente').textContent = domanda.domanda;
-    if (liveMode === 'speech') {
-        document.getElementById('liveAnswer').value = liveAnswers[domanda.campo] || '';
-    }
-    const pronta = () => {
-        if (generation !== liveSpeechGeneration || !intervistaAttiva) return;
-        voceAssistenteAttiva = false;
-        if (liveMode === 'speech') {
-            liveStatus('Rispondi oppure tocca Ascolta.');
-            avviaAscoltoLive();
-        } else {
-            liveStatus('Rispondi alla domanda, poi premi Successivo.');
-        }
-    };
-    if (!window.speechSynthesis) { pronta(); return; }
-    window.speechSynthesis.cancel();
+    if (liveMode === 'speech') document.getElementById('liveAnswer').value = liveAnswers[domanda.campo] || '';
     voceAssistenteAttiva = true;
     liveStatus('Lettura della domanda...');
-    const utterance = new SpeechSynthesisUtterance(domanda.domanda);
-    utterance.lang = 'it-IT';
-    window.liveUtterance = utterance;
-    utterance.onend = pronta;
-    utterance.onerror = pronta;
-    window.speechSynthesis.speak(utterance);
-    setTimeout(() => {
-        if (generation === liveSpeechGeneration && voceAssistenteAttiva) {
-            window.speechSynthesis.cancel();
-            pronta();
-        }
-    }, 14000);
+    liveSpeechSession.pause(() => {
+        if (generation !== liveSpeechGeneration || !intervistaAttiva) return;
+        let completed = false;
+        let timer = null;
+        const pronta = () => {
+            if (completed || generation !== liveSpeechGeneration || !intervistaAttiva) return;
+            completed = true;
+            clearTimeout(timer);
+            voceAssistenteAttiva = false;
+            if (liveMode === 'speech') {
+                liveStatus('Rispondi oppure tocca Ascolta.');
+                avviaAscoltoLive(200);
+            } else liveStatus('Rispondi alla domanda, poi premi Successivo.');
+        };
+        if (!window.speechSynthesis) { pronta(); return; }
+        window.speechSynthesis.cancel();
+        try {
+            const utterance = new SpeechSynthesisUtterance(domanda.domanda);
+            utterance.lang = 'it-IT';
+            window.liveUtterance = utterance;
+            utterance.onend = pronta;
+            utterance.onerror = pronta;
+            timer = setTimeout(() => {
+                if (generation === liveSpeechGeneration && !completed) {
+                    window.speechSynthesis.cancel();
+                    pronta();
+                }
+            }, Math.max(14000, domanda.domanda.length * 100));
+            window.speechSynthesis.speak(utterance);
+        } catch (error) { pronta(); }
+    });
 }
 
 function prossimaDomandaLive() {

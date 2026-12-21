@@ -1,0 +1,148 @@
+class PipelineSpeechSession {
+    constructor() {
+        this.request = null;
+        this.active = null;
+        this.retryTimer = null;
+        this.idleTimer = null;
+        this.idleCallback = null;
+        this.failures = 0;
+    }
+
+    listen(callbacks, delay = 0) {
+        clearTimeout(this.retryTimer);
+        clearTimeout(this.idleTimer);
+        this.idleCallback = null;
+        this.request = callbacks;
+        this.failures = 0;
+        if (this.active) {
+            this.notify(callbacks, 'waiting', 'Riattivazione del microfono...');
+            this.abortAttempt(this.active);
+        } else if (delay) {
+            this.notify(callbacks, 'waiting', 'Attivazione del microfono...');
+            this.retryTimer = setTimeout(() => this.startAttempt(), delay);
+        } else {
+            this.startAttempt();
+        }
+    }
+
+    pause(onIdle = null) {
+        clearTimeout(this.retryTimer);
+        clearTimeout(this.idleTimer);
+        this.request = null;
+        this.idleCallback = onIdle;
+        if (this.active) this.abortAttempt(this.active);
+        else this.notifyIdle();
+    }
+
+    notifyIdle() {
+        const callback = this.idleCallback;
+        this.idleCallback = null;
+        if (callback) callback();
+    }
+
+    notify(request, state, message) {
+        request?.onState?.(state, message);
+    }
+
+    startAttempt() {
+        const request = this.request;
+        if (!request || this.active || document.hidden) return;
+        const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!window.isSecureContext || !Recognition) {
+            this.request = null;
+            this.notify(request, 'blocked', 'Riconoscimento web non disponibile. Usa il microfono della tastiera.');
+            return;
+        }
+
+        let recognition;
+        try { recognition = new Recognition(); }
+        catch (error) {
+            this.retry(request, 'Impossibile inizializzare il riconoscimento');
+            return;
+        }
+        const attempt = {recognition, request, watchdog: null, closing: false};
+        this.active = attempt;
+        recognition.lang = 'it-IT';
+        // Una frase per sessione evita i blocchi della modalità continua sui telefoni.
+        recognition.continuous = !(/iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+        recognition.interimResults = true;
+
+        const current = () => this.active === attempt && this.request === request && !attempt.closing;
+        request.onAttempt?.();
+        this.notify(request, 'waiting', 'Attivazione del microfono...');
+        recognition.onstart = () => {
+            if (!current()) return;
+            this.notify(request, 'listening', 'Microfono attivo: parla ora.');
+            this.watch(attempt, 20000);
+        };
+        recognition.onresult = event => {
+            if (!current()) return;
+            this.failures = 0;
+            this.watch(attempt, 20000);
+            request.onResult(event);
+        };
+        recognition.onerror = event => {
+            if (!current()) return;
+            const error = event.error || 'unknown';
+            attempt.error = error;
+            if (['not-allowed', 'service-not-allowed', 'language-not-supported'].includes(error)) {
+                this.request = null;
+                this.notify(request, 'blocked', 'Microfono: ' + error + '. Tocca Ascolta per riprovare o usa la tastiera.');
+            } else {
+                this.notify(request, 'waiting', 'Ascolto interrotto (' + error + '). Riattivazione...');
+            }
+            this.abortAttempt(attempt);
+        };
+        recognition.onend = () => this.release(attempt);
+
+        this.watch(attempt, 6500);
+        try { recognition.start(); }
+        catch (error) {
+            attempt.error = error.name || 'start';
+            this.release(attempt);
+        }
+    }
+
+    watch(attempt, milliseconds) {
+        clearTimeout(attempt.watchdog);
+        attempt.watchdog = setTimeout(() => {
+            attempt.error = 'timeout';
+            this.abortAttempt(attempt);
+        }, milliseconds);
+    }
+
+    abortAttempt(attempt) {
+        if (this.active !== attempt || attempt.closing) return;
+        attempt.closing = true;
+        clearTimeout(attempt.watchdog);
+        // Attendi l'evento end, anche se il browser ha già emesso error.
+        attempt.watchdog = setTimeout(() => this.release(attempt), 1800);
+        try { attempt.recognition.abort(); }
+        catch (error) { this.release(attempt); }
+    }
+
+    release(attempt) {
+        if (this.active !== attempt) return;
+        clearTimeout(attempt.watchdog);
+        this.active = null;
+        if (this.idleCallback) {
+            // Lascia al sistema audio il tempo di rilasciare il microfono prima della sintesi.
+            this.idleTimer = setTimeout(() => this.notifyIdle(), 150);
+        } else if (this.request === attempt.request) {
+            this.retry(this.request, 'Riattivazione automatica del microfono' + (attempt.error ? ' (' + attempt.error + ')' : ''));
+        } else if (this.request) {
+            this.retryTimer = setTimeout(() => this.startAttempt(), 300);
+        }
+    }
+
+    retry(request, reason) {
+        if (!request || this.request !== request || document.hidden) return;
+        if (++this.failures > 4) {
+            this.request = null;
+            this.notify(request, 'blocked', reason + ' non riuscita. Tocca Ascolta per riprovare o usa la dettatura della tastiera.');
+            return;
+        }
+        this.notify(request, 'waiting', reason + '...');
+        this.retryTimer = setTimeout(() => this.startAttempt(), Math.min(350 * this.failures, 1400));
+    }
+}
