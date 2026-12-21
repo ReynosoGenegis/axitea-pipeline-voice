@@ -233,7 +233,7 @@ def login():
 def dashboard():
     if 'utente' not in session:
         return redirect(url_for('index'))
-    return render_template("dashboard.html", domande_vocale=DOMANDE_PIPELINE)
+    return render_template("dashboard.html", domande_vocale=DOMANDE_PIPELINE, local_transcription=model_ready())
 
 @app.route("/intervista_mobile")
 def intervista_mobile():

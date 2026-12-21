@@ -53,7 +53,7 @@ function simulation(options = {}) {
     function element(id) {
         if (!elements.has(id)) elements.set(id, {
             value: id === 'voiceMode' ? 'server' : '', textContent: '', checked: false, style: {},
-            children: [], replaceChildren() { this.children = []; }, appendChild(child) { this.children.push(child); },
+            children: [], scrollIntoView() {}, addEventListener() {}, replaceChildren() { this.children = []; }, appendChild(child) { this.children.push(child); },
             get childElementCount() { return this.children.length; }
         });
         return elements.get(id);
@@ -96,6 +96,7 @@ function simulation(options = {}) {
         }
     };
     const document = {
+        querySelector: value => element(value.match(/name="([^"]+)"/)[1]),
         hidden: false, getElementById: element, createElement: () => ({textContent: ''}),
         addEventListener: (event, handler) => listeners.set(event, handler)
     };
@@ -116,10 +117,14 @@ function simulation(options = {}) {
             request.signal.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); }, {once: true});
         });
     };
-    const context = vm.createContext({window, document, navigator, fetch, Blob, FormData, AbortController, DOMException,
+    const context = vm.createContext({window, document, location: {reload() {}}, navigator, fetch, Blob, FormData, AbortController, DOMException,
         MediaRecorder: Recorder, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
         setTimeout, clearTimeout, setInterval, clearInterval: clearTimeout, Date: class extends Date { static now() { return time; } }, console});
-    vm.runInContext(scripts.join('\n'), context);
+    const page = options.live ? fs.readFileSync(path.join(root, 'dashboard.html'), 'utf8')
+        .match(/<script>([\s\S]*?)<\/script>/)[1]
+        .replace(/\{\{ domande_vocale .*?\}\}/, JSON.stringify(['codiceCliente','nomeProspect','SitoWeb','Note']
+            .map(campo => ({campo, domanda: campo})))) : scripts.at(-1);
+    vm.runInContext([...scripts.slice(0, -1), page].join('\n'), context);
     const run = script => vm.runInContext(script, context);
     return {
         run, advance, element, navigator, requests,
@@ -254,3 +259,28 @@ test('importi pronunciati in lettere dal motore italiano vengono convertiti', ()
     assert.deepEqual(JSON.parse(sim.run('JSON.stringify(estraiTreImporti("cento euro duecento euro millecinquecento euro"))')), ['100', '200', '1500']);
     assert.deepEqual(JSON.parse(sim.run('JSON.stringify(estraiTreImporti("zero euro duecento euro tremila euro"))')), ['0', '200', '3000']);
 });
+
+for (const live of [true, false]) {
+    test((live ? 'Live' : 'Mobile') + ': server, microfono muto e comando separato', async () => {
+        const sim = simulation({live});
+        sim.element('liveVoiceMode').value = 'server';
+        await sim.run(live ? 'avviaIntervistaLive()' : 'iniziaIntervista()');
+        await sim.advance(600);
+        await sim.say('uno successivo');
+        await sim.say('azienda demo');
+        await sim.say('vai alla domanda successiva');
+        const index = live ? 'indiceDomanda' : 'indice';
+        assert.equal(sim.run(index), 2);
+        sim.run((live ? 'liveServer' : 'serverVoice') + '.stream.getAudioTracks()[0].muted = true');
+        await sim.advance(2000);
+        assert.equal(sim.stoppedTracks, 1);
+        await sim.run(live ? 'riattivaAscoltoLive()' : 'riattivaMicManuale()');
+        await sim.advance(500);
+        await sim.say('esempio punto it avanti');
+        assert.equal(sim.run(index), 3);
+        assert.equal(sim.run(live ? 'liveAnswers.nomeProspect' : 'risposteRaccolte.nomeProspect'), 'azienda demo');
+        assert.equal(sim.browserSpeechStarts, 0);
+        sim.run(live ? 'annullaIntervistaLive()' : 'annullaIntervista()');
+        assert.equal(sim.stoppedTracks, 2);
+    });
+}

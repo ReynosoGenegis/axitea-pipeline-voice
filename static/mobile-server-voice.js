@@ -16,7 +16,10 @@ class MobileServerVoice {
     }
 
     async open() {
-        if (this.stream?.getAudioTracks().some(track => track.readyState === 'live')) {
+        if (this.stream && !this.stream.getAudioTracks().some(track => track.readyState === 'live' && !track.muted && track.enabled !== false)) {
+            this.close();
+        }
+        if (this.stream) {
             if (this.audioContext?.state !== 'running') this.audioContext?.resume().catch(() => {});
             return;
         }
@@ -85,7 +88,7 @@ class MobileServerVoice {
         const request = this.request;
         if (!request || this.capture || this.queued || document.hidden) return;
         if (!this.stream?.getAudioTracks().some(track => track.readyState === 'live')) {
-            this.notify(request, 'blocked', 'Microfono interrotto. Tocca Riattiva mic.');
+            this.notify(request, 'blocked', 'Microfono interrotto. Riattiva il microfono.');
             return;
         }
         try {
@@ -98,8 +101,9 @@ class MobileServerVoice {
             };
             recorder.onstop = () => this.finishCapture(capture);
             recorder.onerror = () => {
+                if (this.capture !== capture || this.request !== request) return;
                 capture.discard = true;
-                this.notify(request, 'blocked', 'Registrazione interrotta. Tocca Riattiva mic.');
+                this.notify(request, 'blocked', 'Registrazione interrotta. Riattiva il microfono.');
                 this.pause();
             };
             recorder.start();
@@ -109,16 +113,27 @@ class MobileServerVoice {
             capture.timer = setInterval(() => this.checkVoice(capture), 100);
         } catch (error) {
             this.capture = null;
-            this.notify(request, 'blocked', 'Impossibile registrare. Tocca Riattiva mic.');
+            this.notify(request, 'blocked', 'Impossibile registrare. Riattiva il microfono.');
         }
     }
 
     checkVoice(capture) {
         if (this.capture !== capture || capture.closing) return;
         const now = Date.now();
+        const track = this.stream?.getAudioTracks()[0];
+        if (!track || track.readyState !== 'live' || track.muted || track.enabled === false) {
+            capture.mutedSince ??= now;
+            if (now - capture.mutedSince >= 1500) {
+                this.notify(capture.request, 'blocked', 'Audio interrotto. Riattiva il microfono per continuare.');
+                this.close();
+            }
+            return;
+        }
+        capture.mutedSince = null;
         if (this.analyser && this.audioContext?.state === 'running') {
             if (!capture.samples) capture.samples = new Float32Array(this.analyser.fftSize);
-            this.analyser.getFloatTimeDomainData(capture.samples);
+            try { this.analyser.getFloatTimeDomainData(capture.samples); }
+            catch { this.analyser = null; return; }
             const rms = Math.sqrt(capture.samples.reduce((sum, value) => sum + value * value, 0) / capture.samples.length);
             const threshold = Math.max(0.007, Math.min(0.035, capture.noise * 2.5));
             if (rms > threshold) {
@@ -173,8 +188,8 @@ class MobileServerVoice {
         if (capture.discard || this.request !== request || !capture.chunks.length) {
             if (!capture.discard && this.request === request) {
                 if (++this.emptyClips >= 3) {
-                    this.notify(request, 'blocked', 'Il microfono non produce audio. Tocca Riattiva mic.');
-                    this.request = null;
+                    this.notify(request, 'blocked', 'Il microfono non produce audio. Riattiva il microfono.');
+                    this.close();
                 } else this.notify(request, 'waiting', 'Nessun audio ricevuto. Riprovo.');
             }
             this.startCapture();
@@ -206,7 +221,10 @@ class MobileServerVoice {
         const timeout = setTimeout(() => controller.abort(), 90000);
         try {
             const response = await fetch('/trascrivi_risposta_locale', {method: 'POST', body: form, signal: controller.signal});
-            const result = await response.json();
+            if (response.redirected) throw new Error('Sessione scaduta. Accedi di nuovo.');
+            const result = await response.json().catch(() => {
+                throw new Error('Server non disponibile (HTTP ' + response.status + '). Riprova.');
+            });
             if (this.request !== request) return;
             if (!response.ok || !result.success) throw new Error(result.error || 'Trascrizione non disponibile.');
             if (result.testo?.trim()) {
@@ -214,11 +232,11 @@ class MobileServerVoice {
                 request.onText(result.testo.trim());
             } else if (++this.emptyResults >= 3) {
                 this.notify(request, 'blocked', 'Nessuna parola riconosciuta. Tocca Riattiva mic o usa la tastiera.');
-                this.pause();
+                this.close();
             } else this.notify(request, 'waiting', 'Nessuna parola riconosciuta. Riprovo.');
         } catch (error) {
             if (this.request === request) {
-                this.notify(request, 'blocked', error.name === 'AbortError' ? 'Trascrizione scaduta. Tocca Riattiva mic.' : error.message);
+                this.notify(request, 'blocked', error.name === 'AbortError' ? 'Trascrizione scaduta. Riattiva il microfono.' : error.message);
                 this.pause();
             }
         } finally {

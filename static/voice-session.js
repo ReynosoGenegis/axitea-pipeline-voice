@@ -1,3 +1,12 @@
+function pipelineCommand(str) {
+    const testo = (str || '').trim();
+    const match = testo.match(/(?:^|\s|[,.!?])((?:vai alla |passa alla )?(?:domanda )?(?:successiv[oa]|prossim[oa])(?: domanda)?|(?:vai )?avanti|salta|(?:domanda )?precedente|indietro|termina(?: intervista)?|fine intervista)[.!?,\s]*$/i);
+    if (!match) return {testo: testo.replace(/[.,!?]+$/g, ''), comando: null};
+    const parola = match[1].toLowerCase();
+    const comando = /precedente|indietro/.test(parola) ? 'PREV' : /termina|fine intervista/.test(parola) ? 'END' : 'NEXT';
+    return {testo: testo.slice(0, match.index).trim().replace(/[.,!?]+$/g, ''), comando};
+}
+
 class PipelineSpeechSession {
     constructor() {
         this.request = null;
@@ -95,6 +104,15 @@ class PipelineSpeechSession {
             if (!current()) return;
             this.failures = 0;
             this.watch(attempt, attempt.audioEnded ? 2500 : 15000);
+            // Some mobile sessions end with only an interim navigation command.
+            const results = Array.from(event.results);
+            const last = results[results.length - 1];
+            const command = last && !last.isFinal && pipelineCommand(last[0].transcript).comando;
+            attempt.navigation = null;
+            if (command === 'NEXT' || command === 'PREV') {
+                const snapshot = results.map(result => Object.assign([{transcript: result[0].transcript}], {isFinal: true}));
+                attempt.navigation = {resultIndex: event.resultIndex, results: snapshot};
+            }
             request.onResult(event);
         };
         recognition.onerror = event => {
@@ -109,7 +127,11 @@ class PipelineSpeechSession {
             }
             this.abortAttempt(attempt);
         };
-        recognition.onend = () => this.release(attempt);
+        recognition.onend = () => {
+            const navigation = current() && attempt.navigation;
+            this.release(attempt);
+            if (navigation && this.request === request && !document.hidden) request.onResult(navigation);
+        };
 
         this.watch(attempt, 6500);
         try { recognition.start(); }

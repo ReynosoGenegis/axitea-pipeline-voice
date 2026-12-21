@@ -140,6 +140,7 @@
     <script defer src="/static/pwa.js"></script>
     <script src="/static/voice-fields.js"></script>
     <script src="/static/voice-session.js"></script>
+    <script src="/static/mobile-server-voice.js"></script>
 </head>
 <body class="body-dashboard">
 
@@ -187,6 +188,12 @@
                         </label>
                         <input type="file" id="inputAudioRisposte" accept="audio/*,.webm,.mp3,.m4a,.wav,.ogg" style="display: none;" onchange="inviaAudioRisposte(this)">
 
+                        <label>Voce Live · REL 1.7
+                            <select id="liveVoiceMode">
+                                <option value="server" {% if local_transcription %}selected{% else %}disabled{% endif %}>Server {% if not local_transcription %}(non installato){% endif %}</option>
+                                <option value="browser" {% if not local_transcription %}selected{% endif %}>Browser</option>
+                            </select>
+                        </label>
                         <button type="button" onclick="avviaIntervistaLive()" class="btn-voice" style="background: #e67e22;">
                             🎙️ Intervista Live
                         </button>
@@ -233,6 +240,7 @@
                         <label for="liveAnswer">Risposta riconosciuta (modificabile)</label>
                         <textarea id="liveAnswer" rows="2" placeholder="Parla o usa il microfono della tastiera" oninput="stopLiveRecognition(); aggiornaRispostaLive(this.value)"></textarea>
                         <button type="button" class="btn-voice" onclick="riattivaAscoltoLive()" style="background:#2478ad; margin-top:8px;">🎤 Ascolta</button>
+                        <button type="button" class="btn-voice" id="liveSubmit" style="display:none;background:#2478ad" onclick="liveServer.submit()">Trascrivi ora</button>
                     </div>
                 </div>
                 
@@ -588,6 +596,8 @@ let liveMode = null;
 let liveAnswers = {};
 let liveSpeechGeneration = 0;
 let liveStream = null;
+const liveServer = new MobileServerVoice();
+let liveUsesServer = false;
 const liveSpeechSession = new PipelineSpeechSession();
 let liveOriginalFields = new Map();
 let liveAudioFinalizing = false;
@@ -597,6 +607,7 @@ function liveStatus(text) {
 }
 
 function stopLiveRecognition() {
+    liveServer.pause();
     liveSpeechSession.pause();
 }
 
@@ -630,7 +641,7 @@ function avviaAscoltoLive(delay = 0) {
     if (!intervistaAttiva || liveMode !== 'speech' || voceAssistenteAttiva || document.hidden) return;
     const input = document.getElementById('liveAnswer');
     let previous = input.value.trim();
-    liveSpeechSession.listen({
+    const callbacks = {
         onAttempt: () => { previous = input.value.trim(); },
         onState: (state, message) => liveStatus(message),
         onResult: event => {
@@ -638,33 +649,49 @@ function avviaAscoltoLive(delay = 0) {
             const results = Array.from(event.results);
             const text = results.map(result => result[0].transcript.trim()).filter(Boolean).join(' ');
             const final = results.length && results.every(result => result.isFinal);
-            let command = null;
-            let answer = text;
-            if (final) {
-                const match = text.match(/(?:^|\s)(successiv[oa]|avanti|salta|precedente|indietro|termina|fine intervista)[.!?,\s]*$/i);
-                if (match) {
-                    command = match[1].toLowerCase();
-                    answer = text.slice(0, match.index).trim().replace(/[.,!?]+$/, '');
-                }
-            }
+            const {testo: answer, comando: command} = final ? pipelineCommand(text) : {testo: text};
             input.value = [previous, answer].filter(Boolean).join(' ');
             aggiornaRispostaLive(input.value);
             if (command) {
-                if (/^(successiv[oa]|avanti|salta)$/.test(command)) prossimaDomandaLive();
-                else if (/^(precedente|indietro)$/.test(command)) domandaPrecedenteLive();
+                if (command === 'NEXT') prossimaDomandaLive();
+                else if (command === 'PREV') domandaPrecedenteLive();
                 else terminaIntervistaLive();
             } else if (final) {
                 liveStatus('Risposta riconosciuta. Puoi proseguire o pronunciare altro.');
             }
         }
-    }, delay);
+    };
+    if (!liveUsesServer) return liveSpeechSession.listen(callbacks, delay);
+    liveServer.listen({
+        onState: callbacks.onState,
+        onText(text) {
+            callbacks.onAttempt();
+            const result = Object.assign([{transcript: text}], {isFinal: true});
+            callbacks.onResult({results: [result]});
+        }
+    });
 }
 
-function riattivaAscoltoLive() {
+async function apriMicrofonoLive() {
+    const generation = liveSpeechGeneration;
+    liveStatus('Richiesta microfono...');
+    try { await liveServer.open(); }
+    catch (error) {
+        if (generation === liveSpeechGeneration) liveStatus(error.message + ' Tocca Ascolta per riprovare.');
+        return false;
+    }
+    return generation === liveSpeechGeneration && intervistaAttiva && !document.hidden;
+}
+
+async function riattivaAscoltoLive() {
     if (!intervistaAttiva || liveMode !== 'speech') return;
     liveSpeechGeneration++;
     voceAssistenteAttiva = false;
     window.speechSynthesis?.cancel();
+    if (liveUsesServer) {
+        liveServer.close();
+        if (!await apriMicrofonoLive()) return;
+    }
     avviaAscoltoLive();
 }
 
@@ -684,8 +711,17 @@ function preparaIntervistaLive(mode) {
     return true;
 }
 
-function avviaIntervistaLive() {
+async function avviaIntervistaLive() {
     if (!preparaIntervistaLive('speech')) return;
+    liveUsesServer = document.getElementById('liveVoiceMode').value === 'server';
+    document.getElementById('liveVoiceMode').disabled = true;
+    document.getElementById('liveSubmit').style.display = liveUsesServer ? 'inline-block' : 'none';
+    document.getElementById('liveModeBadge').textContent = liveUsesServer ? 'SERVER 1.7' : 'BROWSER 1.7';
+    if (liveUsesServer && !await apriMicrofonoLive()) {
+        if (intervistaAttiva && liveMode === 'speech' && indiceDomanda === 0)
+            document.getElementById('testoDomandaCorrente').textContent = DOMANDE_INTERVISTA[0].domanda;
+        return;
+    }
     leggiDomandaCorrente();
 }
 
@@ -749,6 +785,7 @@ function leggiDomandaCorrente() {
     if (liveMode === 'speech') document.getElementById('liveAnswer').value = liveAnswers[domanda.campo] || '';
     voceAssistenteAttiva = true;
     liveStatus('Lettura della domanda...');
+    liveServer.pause();
     liveSpeechSession.pause(() => {
         if (generation !== liveSpeechGeneration || !intervistaAttiva) return;
         let completed = false;
@@ -797,6 +834,9 @@ function domandaPrecedenteLive() {
 function terminaIntervistaLive() {
     if (!intervistaAttiva) return;
     intervistaAttiva = false;
+    liveServer.close();
+    liveUsesServer = false;
+    document.getElementById('liveVoiceMode').disabled = false;
     stopLiveRecognition();
     liveSpeechGeneration++;
     if (window.speechSynthesis) window.speechSynthesis.cancel();
@@ -829,6 +869,8 @@ function annullaIntervistaLive() {
 
 document.addEventListener('visibilitychange', () => {
     if (document.hidden && liveMode === 'speech') {
+        liveSpeechGeneration++;
+        liveServer.close();
         stopLiveRecognition();
         liveStatus('Ascolto sospeso. Tocca Ascolta quando torni.');
     }

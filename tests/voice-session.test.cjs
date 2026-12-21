@@ -326,3 +326,23 @@ test('Chrome iPhone: avanzamento rapido e tap Ascolta durante lettura', () => {
     assert.equal(b.element('nomeProspect').value, '');
     assert.equal(b.element('SitoWeb').value, 'wwwesempioit');
 });
+
+for (const live of [true, false]) {
+    test((live ? 'Live' : 'Mobile') + ': Successivo provvisorio seguito da fine ascolto', () => {
+        const b = browser(platforms['Chrome iPhone']);
+        if (live) loadDashboard(b);
+        else b.run(fs.readFileSync(path.join(root, 'index.html'), 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1]);
+        b.run(live ? 'avviaIntervistaLive()' : 'iniziaIntervista()');
+        b.advance(650);
+        b.say('Mario, successivo', false);
+        b.disconnect();
+        b.advance(1100);
+        assert.equal(b.run(live ? 'indiceDomanda' : 'indice'), 1);
+        assert.equal(b.run(live ? 'liveAnswers.codiceCliente' : 'risposteRaccolte.codiceCliente'), 'Mario');
+        b.say('successivo', false);
+        b.say('azienda', true);
+        b.disconnect();
+        b.advance(1100);
+        assert.equal(b.run(live ? 'indiceDomanda' : 'indice'), 1);
+    });
+}

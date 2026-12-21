@@ -1,4 +1,4 @@
-const CACHE = "pipeline-assets-v4";
+const CACHE = "pipeline-assets-v5";
 const ASSETS = ["/static/style.css", "/static/pwa.js", "/static/voice-fields.js", "/static/voice-session.js", "/static/mobile-server-voice.js", "/static/manifest.webmanifest", "/static/icons/icon-192.png", "/static/icons/icon-512.png", "/static/icons/apple-touch-icon.png"];
 self.addEventListener("install", event => {
     event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
