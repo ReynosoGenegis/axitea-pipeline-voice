@@ -256,6 +256,10 @@
                 📄 Salva File Dati (.json)
             </button>
 
+            <button type="button" id="btnSalvaPipeline" class="btn btn-success" onclick="salvaPipelineSulServer()">
+                Salva nella pipeline
+            </button>
+
             <button type="button" id="saveAudioBtn" class="btn btn-secondary" style="display: none;" onclick="salvaAudioSulTelefono()">
                 🎵 Salva Registrazione Audio
             </button>
@@ -1225,6 +1229,29 @@ function annullaIntervista() {
     }
     activeStream?.getTracks().forEach(track => track.stop());
     location.reload();
+}
+
+async function salvaPipelineSulServer() {
+    const button = document.getElementById('btnSalvaPipeline');
+    const status = document.getElementById('saveStatus');
+    if (button.disabled) return;
+    if (!window.confirm('Salvare questi dati nella pipeline?')) return;
+    button.disabled = true;
+    status.textContent = 'Salvataggio in corso...';
+    try {
+        const response = await fetch('/salva_dati_mobile', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(costruisciPayloadStrutturato())
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error(result.error || 'Salvataggio non riuscito.');
+        status.textContent = 'Dati salvati nella pipeline.';
+        button.textContent = 'Pipeline salvata';
+    } catch (error) {
+        status.textContent = error.message;
+        button.disabled = false;
+    }
 }
 
 async function salvaDatiJsonSulTelefono() {

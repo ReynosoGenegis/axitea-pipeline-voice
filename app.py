@@ -1,9 +1,13 @@
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify, send_file
-import pyodbc
+import secrets
+import sqlite3
+import hmac
+from collections import namedtuple
+from pathlib import Path
 import json
 import os
 from werkzeug.utils import secure_filename
-from datetime import datetime
+from datetime import datetime, date
 from docx import Document
 from io import BytesIO
 from gtts import gTTS
@@ -12,30 +16,57 @@ from google.genai import types
 from pydantic import BaseModel, Field
 from typing import Optional
 
+def load_local_env():
+    env_file = Path(__file__).with_name('.env')
+    if not env_file.is_file():
+        return
+    for line in env_file.read_text(encoding='utf-8-sig').splitlines():
+        key, separator, value = line.partition('=')
+        if not separator or key.lstrip().startswith('#'):
+            continue
+        key = key.strip()
+        if not key or key in os.environ:
+            continue
+        value = value.strip()
+        if value.startswith('"'):
+            value = json.loads(value)
+        elif value.startswith("'") and value.endswith("'"):
+            value = value[1:-1]
+        os.environ[key] = value
+
+
+load_local_env()
+
 app = Flask(__name__, template_folder='.')
-app.secret_key = 'chiave_segreta_molto_sicura'
+DEMO_MODE = os.environ.get("DEMO_MODE", "0") == "1"
+app.secret_key = os.environ.get("APP_SECRET_KEY") or secrets.token_hex(32)
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.environ.get("RENDER") == "true",
+)
+if os.environ.get("RENDER") == "true" and not os.environ.get("APP_SECRET_KEY"):
+    raise RuntimeError("APP_SECRET_KEY deve essere configurata su Render.")
 
-UPLOAD_FOLDER = 'static/uploads'
+UPLOAD_FOLDER = os.path.join(app.root_path, 'static', 'uploads')
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
-
-if not os.path.exists(UPLOAD_FOLDER):
-    os.makedirs(UPLOAD_FOLDER)
-
-# --- CONFIGURAZIONI DATABASE CENTRALIZZATE ---
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 DB_PIPELINE = {
-    'server': '10.20.0.30',
-    'database': 'smartsat_co',
-    'user': 'usr_smartsat_co',
-    'pass': 'usr_smartsat_co'
+    'server': os.environ.get('DB_PIPELINE_SERVER'),
+    'database': os.environ.get('DB_PIPELINE_DATABASE'),
+    'user': os.environ.get('DB_PIPELINE_USER'),
+    'pass': os.environ.get('DB_PIPELINE_PASSWORD'),
 }
 
 DB_UNICO = {
-    'server': '10.20.0.83',
-    'database': 'DBUnico',
-    'user': 'DevAppUser',
-    'pass': 'Sv1luppo!;'
+    'server': os.environ.get('DB_UNICO_SERVER'),
+    'database': os.environ.get('DB_UNICO_DATABASE'),
+    'user': os.environ.get('DB_UNICO_USER'),
+    'pass': os.environ.get('DB_UNICO_PASSWORD'),
 }
+
+DEMO_DB_PATH = os.environ.get("DEMO_DB_PATH", os.path.join(app.instance_path, "demo.sqlite3"))
 
 # --- CONFIGURAZIONE DOMANDE PER ASSISTENTE VOCALE ---
 DOMANDE_PIPELINE = [
@@ -55,27 +86,80 @@ DOMANDE_PIPELINE = [
 
 # --- FUNZIONI DI CONNESSIONE ---
 
-def get_conn_pipeline():
-    """Connessione al server .30 (Pipeline e Login)"""
-    conn_str = (
-        f"DRIVER={{ODBC Driver 17 for SQL Server}};"
-        f"SERVER={DB_PIPELINE['server']};"
-        f"DATABASE={DB_PIPELINE['database']};"
-        f"UID={DB_PIPELINE['user']};"
-        f"PWD={DB_PIPELINE['pass']}"
+def connect_sql_server(config):
+    if not all(config.values()):
+        raise RuntimeError("Configurazione SQL Server mancante.")
+    import pyodbc
+
+    driver = os.environ.get("ODBC_DRIVER", "ODBC Driver 17 for SQL Server")
+    def escape(value):
+        return "{" + value.replace("}", "}}") + "}"
+    return pyodbc.connect(
+        f"DRIVER={{{driver}}};"
+        f"SERVER={escape(config['server'])};"
+        f"DATABASE={escape(config['database'])};"
+        f"UID={escape(config['user'])};"
+        f"PWD={escape(config['pass'])}",
+        timeout=10,
     )
-    return pyodbc.connect(conn_str)
+
+
+def demo_connection():
+    os.makedirs(os.path.dirname(os.path.abspath(DEMO_DB_PATH)), exist_ok=True)
+    conn = sqlite3.connect(DEMO_DB_PATH)
+    def row_factory(cursor, row):
+        columns = [column[0] for column in cursor.description]
+        values = [
+            date.fromisoformat(value) if name in {"DataApertura", "DataChiusura", "DataModifica"} and value else value
+            for name, value in zip(columns, row)
+        ]
+        return namedtuple("Record", columns, rename=True)(*values)
+    conn.row_factory = row_factory
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS PreSalesPipeLine (
+            Id INTEGER PRIMARY KEY AUTOINCREMENT,
+            CodiceCliente TEXT, ProspectCliente TEXT, Indirizzo TEXT,
+            ReferenteAziendale TEXT, RuoloReferenteAziendale TEXT,
+            Sales TEXT, PreSales TEXT, Confidenza INTEGER, SitoWeb TEXT,
+            DigitalService TEXT, TipoDigitalService TEXT, Note TEXT,
+            CanoneItem REAL, TotaleCanone REAL, TotaleVendita REAL,
+            DataApertura TEXT, DataChiusura TEXT, DataModifica TEXT, Allegato TEXT
+        );
+        CREATE TABLE IF NOT EXISTS Pz_ViewDBUnico (
+            NAME1 TEXT, NAME2 TEXT, NAME3 TEXT, CODCLIENTE TEXT PRIMARY KEY,
+            ORT01 TEXT, ORT02 TEXT, PSTLZ TEXT, STRAS TEXT
+        );
+        INSERT OR IGNORE INTO Pz_ViewDBUnico
+            VALUES ('Azienda Demo', 'S.r.l.', '', 'DEMO001', 'Milano', 'MI', '20100', 'Via Esempio 1');
+    """)
+    return conn
+
+
+def get_conn_pipeline():
+    return demo_connection() if DEMO_MODE else connect_sql_server(DB_PIPELINE)
+
 
 def get_conn_unico():
-    """Connessione al server .83 (Anagrafica Clienti)"""
-    conn_str = (
-        f"DRIVER={{ODBC Driver 17 for SQL Server}};"
-        f"SERVER={DB_UNICO['server']};"
-        f"DATABASE={DB_UNICO['database']};"
-        f"UID={DB_UNICO['user']};"
-        f"PWD={DB_UNICO['pass']}"
-    )
-    return pyodbc.connect(conn_str)
+    return demo_connection() if DEMO_MODE else connect_sql_server(DB_UNICO)
+
+
+def lookup_cliente(codice, nome):
+    conn = get_conn_unico()
+    try:
+        cursor = conn.cursor()
+        columns = "NAME1, NAME2, NAME3, CODCLIENTE, ORT01, ORT02, PSTLZ, STRAS"
+        prefix = "SELECT" if DEMO_MODE else "SELECT TOP 1"
+        suffix = " LIMIT 1" if DEMO_MODE else ""
+        if codice:
+            cursor.execute(f"{prefix} {columns} FROM Pz_ViewDBUnico WHERE CODCLIENTE = ?{suffix}", (codice,))
+        elif nome:
+            cursor.execute(f"{prefix} {columns} FROM Pz_ViewDBUnico WHERE NAME1 LIKE ?{suffix}", (f"%{nome}%",))
+        else:
+            return None
+        return cursor.fetchone()
+    finally:
+        conn.close()
+
 
 # --- FUNZIONI AUDIO & AI ---
 
@@ -107,6 +191,12 @@ class PipelineVocaleSchema(BaseModel):
 # --- LOGICA APPLICAZIONE ---
 
 def check_db_login(username, password):
+    if DEMO_MODE:
+        demo_user = os.environ.get("DEMO_USERNAME", "demo")
+        demo_password = os.environ.get("DEMO_PASSWORD")
+        if demo_password and hmac.compare_digest(str(username or "").encode(), demo_user.encode()) and hmac.compare_digest(str(password or "").encode(), demo_password.encode()):
+            return demo_user, "Utente Demo"
+        return None
     try:
         conn = get_conn_pipeline()
         cursor = conn.cursor()
@@ -123,7 +213,7 @@ def check_db_login(username, password):
 def index():
     if 'utente' in session:
         return redirect(url_for('dashboard'))
-    return render_template("login.html")
+    return render_template("login.html", demo_mode=DEMO_MODE)
 
 @app.route("/login", methods=["POST"])
 def login():
@@ -133,6 +223,7 @@ def login():
     user_data = check_db_login(utente, password)
     
     if user_data is not None:
+        session.clear()
         session['utente'] = utente 
         session['nome_utente'] = user_data[1] 
         return redirect(url_for('dashboard'))
@@ -153,7 +244,7 @@ def intervista_mobile():
 
 @app.route("/logout")
 def logout():
-    session.pop('utente', None)
+    session.clear()
     return redirect(url_for('index'))
 
 @app.route("/scarica_traccia_audio")
@@ -187,6 +278,8 @@ def scarica_traccia_audio():
 def analizza_audio():
     if 'utente' not in session:
         return jsonify({"success": False, "error": "Sessione scaduta"}), 401
+    if DEMO_MODE and not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+        return jsonify({"success": False, "error": "Gemini non configurato nella demo. Usa il riconoscimento del browser o la dettatura della tastiera."}), 503
 
     file_audio = request.files.get("audio_risposte")
     if not file_audio or file_audio.filename == "":
@@ -222,7 +315,7 @@ def analizza_audio():
         """
 
         response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
+            model=os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
             contents=[uploaded, prompt],
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
@@ -249,6 +342,8 @@ def analizza_audio():
 def trascrivi_risposta():
     if 'utente' not in session:
         return jsonify({"success": False, "error": "Sessione scaduta"}), 401
+    if DEMO_MODE and not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+        return jsonify({"success": False, "error": "Gemini non configurato nella demo. Usa il riconoscimento del browser o la dettatura della tastiera."}), 503
     audio = request.files.get("audio")
     if not audio:
         return jsonify({"success": False, "error": "Audio mancante"}), 400
@@ -286,14 +381,7 @@ def salva_dati_mobile():
     # Arricchimento automatico da DBUnico (.83) se manca codice o indirizzo
     if (nome_prospect or codice_cliente) and (not codice_cliente or not indirizzo):
         try:
-            conn_u = get_conn_unico()
-            cur_u = conn_u.cursor()
-            if codice_cliente:
-                cur_u.execute("SELECT TOP 1 NAME1, NAME2, NAME3, CODCLIENTE, ORT01, ORT02, PSTLZ, STRAS FROM Pz_ViewDBUnico WHERE CODCLIENTE = ?", (codice_cliente,))
-            else:
-                cur_u.execute("SELECT TOP 1 NAME1, NAME2, NAME3, CODCLIENTE, ORT01, ORT02, PSTLZ, STRAS FROM Pz_ViewDBUnico WHERE NAME1 LIKE ?", (f'%{nome_prospect}%',))
-            row_u = cur_u.fetchone()
-            conn_u.close()
+            row_u = lookup_cliente(codice_cliente, nome_prospect)
             if row_u:
                 if not nome_prospect:
                     nome_prospect = f"{row_u.NAME1 or ''} {row_u.NAME2 or ''} {row_u.NAME3 or ''}".strip()
@@ -476,6 +564,8 @@ def grafici():
 
 @app.route("/aggiorna_record", methods=["POST"])
 def aggiorna_record():
+    if 'utente' not in session:
+        return redirect(url_for('index'))
     id_record = request.form.get("id_modifica")
     codice = request.form.get("codiceCliente")
     prospect = request.form.get("nomeProspect")
@@ -549,7 +639,15 @@ def genera_word(id_record):
         if not os.path.exists(template_path):
             template_path = os.path.join('templates_word', 'default.docx')
 
-        doc = Document(template_path)
+        if DEMO_MODE and not os.path.exists(template_path):
+            doc = Document()
+            doc.add_heading("Offerta dimostrativa", 0)
+            doc.add_paragraph("Cliente: [[CLIENTE]]")
+            doc.add_paragraph("Servizio: [[SERVIZIO]]")
+            doc.add_paragraph("Canone: [[CANONE]]")
+            doc.add_paragraph("Note: [[NOTE]]")
+        else:
+            doc = Document(template_path)
         mappatura = {
             "[[CLIENTE]]": str(riga.get('ProspectCliente', '-')),
             "[[CODICE]]": str(riga.get('CodiceCliente', '-')),
@@ -584,22 +682,12 @@ def genera_word(id_record):
 
 @app.route('/cerca_cliente', methods=['GET'])
 def cerca_cliente():
+    if 'utente' not in session:
+        return jsonify({'success': False, 'error': 'Sessione scaduta'}), 401
     codice = request.args.get('codice', '')
     nome = request.args.get('nome', '')
     try:
-        conn = get_conn_unico()
-        cursor = conn.cursor()
-        if codice:
-            query = "SELECT TOP 1 NAME1, NAME2, NAME3, CODCLIENTE, ORT01, ORT02, PSTLZ, STRAS FROM Pz_ViewDBUnico WHERE CODCLIENTE = ?"
-            cursor.execute(query, (codice,))
-        elif nome:
-            query = "SELECT TOP 1 NAME1, NAME2, NAME3, CODCLIENTE, ORT01, ORT02, PSTLZ, STRAS FROM Pz_ViewDBUnico WHERE NAME1 LIKE ?"
-            cursor.execute(query, (f'%{nome}%',))
-        else:
-            return jsonify({'success': False})
-
-        row = cursor.fetchone()
-        conn.close()
+        row = lookup_cliente(codice, nome)
 
         if row:
             nome_completo = f"{row.NAME1 or ''} {row.NAME2 or ''} {row.NAME3 or ''}".strip()

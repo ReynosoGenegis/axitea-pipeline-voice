@@ -16,6 +16,7 @@
     <div class="login-container">
         <form action="/login" method="post">
             <h2>Area Riservata</h2>
+            {% if demo_mode %}<p>Modalità demo. Utilizza solo dati di prova.</p>{% endif %}
             
             <div class="input-group">
                 <label for="username">Username</label>
