@@ -12,7 +12,7 @@ from google.genai import types
 from pydantic import BaseModel, Field
 from typing import Optional
 
-app = Flask(__name__)
+app = Flask(__name__, template_folder='.')
 app.secret_key = 'chiave_segreta_molto_sicura'
 
 UPLOAD_FOLDER = 'static/uploads'
@@ -149,7 +149,7 @@ def dashboard():
 def intervista_mobile():
     if 'utente' not in session:
         return redirect(url_for('index'))
-    return render_template("intervista_mobile.html", domande_vocale=DOMANDE_PIPELINE)
+    return render_template("index.html", domande_vocale=DOMANDE_PIPELINE)
 
 @app.route("/logout")
 def logout():
@@ -244,6 +244,33 @@ def analizza_audio():
         if os.path.exists(temp_path):
             os.remove(temp_path)
         return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route("/trascrivi_risposta", methods=["POST"])
+def trascrivi_risposta():
+    if 'utente' not in session:
+        return jsonify({"success": False, "error": "Sessione scaduta"}), 401
+    audio = request.files.get("audio")
+    if not audio:
+        return jsonify({"success": False, "error": "Audio mancante"}), 400
+    mime = audio.mimetype
+    if mime not in {"audio/mp4", "audio/webm", "audio/ogg", "audio/wav", "audio/mpeg"}:
+        return jsonify({"success": False, "error": "Formato audio non supportato"}), 415
+    data = audio.stream.read(5 * 1024 * 1024 + 1)
+    if not data or len(data) > 5 * 1024 * 1024:
+        return jsonify({"success": False, "error": "Audio vuoto o troppo grande"}), 400
+    try:
+        client = genai.Client()
+        response = client.models.generate_content(
+            model=os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+            contents=[
+                types.Part.from_bytes(data=data, mime_type=mime),
+                "Trascrivi fedelmente il parlato in italiano. Restituisci solo il testo pronunciato, senza commenti."
+            ],
+        )
+        return jsonify({"success": True, "testo": (response.text or "").strip()})
+    except Exception as error:
+        print(f"Errore trascrizione risposta: {error}")
+        return jsonify({"success": False, "error": "Trascrizione AI non disponibile. Riprova o usa la tastiera."}), 502
 
 @app.route("/salva_dati_mobile", methods=["POST"])
 def salva_dati_mobile():
@@ -588,5 +615,21 @@ def cerca_cliente():
         return jsonify({'success': False, 'error': str(e)})
     return jsonify({'success': False})
 
+@app.route("/service-worker.js")
+def service_worker():
+    response = send_file(os.path.join(app.static_folder, "service-worker.js"), mimetype="application/javascript")
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
 if __name__ == "__main__":
-    app.run(debug=True, use_reloader=False)
+    import argparse
+    parser = argparse.ArgumentParser(description="Avvia Pipeline Axitea")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=5000)
+    parser.add_argument("--cert")
+    parser.add_argument("--key")
+    args = parser.parse_args()
+    if bool(args.cert) != bool(args.key):
+        parser.error("--cert e --key devono essere forniti insieme")
+    app.run(host=args.host, port=args.port, debug=False, use_reloader=False,
+            ssl_context=(args.cert, args.key) if args.cert else None)

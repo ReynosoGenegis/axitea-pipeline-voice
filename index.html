@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#2c3e50">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <title>Pipeline Vocale Axitea v1.4.3</title>
+    <title>Pipeline Vocale Axitea v1.5</title>
     <style>
         * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
         body { margin: 0; background: #1a252f; color: #ecf0f1; min-height: 100vh; display: flex; flex-direction: column; }
@@ -132,12 +132,15 @@
             color: #7f8c8d;
         }
     </style>
+    <link rel="manifest" href="/static/manifest.webmanifest">
+    <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+    <script defer src="/static/pwa.js"></script>
 </head>
 <body>
 
     <header>
-        <h1>🎙️ Pipeline Vocale Axitea v1.4.3</h1>
-        <span class="badge-offline">REL 1.4.3</span>
+        <h1>🎙️ Pipeline Vocale Axitea v1.5</h1>
+        <span class="badge-offline">REL 1.5</span>
     </header>
 
     <div class="container">
@@ -153,13 +156,15 @@
 
             <div id="startControls">
                 <button type="button" class="btn btn-secondary" onclick="testAltoparlanteEMicrofono()">
-                    🔊 Test Altoparlante e Microfono
+                    🔊 Test microfono (registrazione)
                 </button>
+                <button type="button" class="btn btn-secondary" onclick="testRiconoscimento()">Test riconoscimento vocale</button>
+                <button type="button" class="btn btn-secondary" onclick="testAltoparlante()">Test altoparlante</button>
                 <div id="testFeedbackBox" class="test-box" style="display: none;"></div>
 
                 <label class="option-row">
                     <input type="checkbox" id="chkRegistraAudio">
-                    <span>Registra anche file audio (su iPhone/AirPods tienilo disattivato per evitare conflitti microfono)</span>
+                    <span>Modalità registrazione audio: usa i pulsanti per avanzare e carica il file nella dashboard per elaborarlo con AI.</span>
                 </label>
 
                 <button type="button" class="btn btn-primary" onclick="iniziaIntervista()">
@@ -173,11 +178,13 @@
                     <button type="button" class="btn-mini-mic" onclick="riattivaMicManuale()">🎤 Riattiva Mic</button>
                 </div>
 
+                <button type="button" class="btn btn-secondary" id="btnRispostaAI" onclick="registraRispostaAI()">Registra risposta con AI</button>
+
                 <div id="liveTranscriptBox" class="live-transcript-box">
                     <span style="color:#7f8c8d;">Risposta rilevata per questo campo...</span>
                 </div>
 
-                <input type="text" id="manualFieldOverride" class="manual-edit-input" placeholder="Oppure scrivi/correggi qui la risposta..." oninput="aggiornaDaInputManuale(this.value)">
+                <input type="text" id="manualFieldOverride" class="manual-edit-input" placeholder="Scrivi oppure usa il microfono della tastiera iPhone" oninput="aggiornaDaInputManuale(this.value)">
 
                 <div class="voice-hint" style="margin-top: 10px;">
                     🗣️ Comandi vocali: pronuncia <strong>"Successivo"</strong>, <strong>"Salta"</strong>, <strong>"Precedente"</strong> o <strong>"Termina"</strong>.
@@ -262,10 +269,17 @@
 
     </div>
 
-    <footer>index.html &bull; Release 1.4.3 (figlia di intervista_mobile 1.4)</footer>
+    <footer><a href="/dashboard" style="color:#95a5a6">Torna alla dashboard</a> &bull; Release 1.5</footer>
 
 <script>
-const APP_VERSION = "1.4.3";
+const APP_VERSION = "1.5";
+let recognitionEnabled = false;
+let recognitionRunning = false;
+let recognitionTimer = null;
+let recordingMode = false;
+let activeStream = null;
+let interviewGeneration = 0;
+let testInProgress = false;
 
 const DOMANDE = [
     {"campo": "codiceCliente", "domanda": "Domanda 1: Qual è il codice cliente, se già censito?"},
@@ -331,55 +345,80 @@ if ('speechSynthesis' in window) {
     window.speechSynthesis.onvoiceschanged = () => { getVoceItaliana(); };
 }
 
-function testAltoparlanteEMicrofono() {
+async function testAltoparlanteEMicrofono() {
+    if (testInProgress) return;
+    if (testRec) { testRec.abort(); testRec = null; }
     const box = document.getElementById('testFeedbackBox');
     box.style.display = 'block';
-    box.innerHTML = '🔊 <b>Altoparlante:</b> Riproduzione frase di test...<br>🎤 <b>Microfono:</b> Attendi la fine della frase e pronuncia una parola.';
-
-    if (testRec) {
-        try { testRec.abort(); } catch (e) {}
-        testRec = null;
-    }
-
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (SpeechRec) {
-        testRec = new SpeechRec();
-        testRec.lang = 'it-IT';
-        testRec.continuous = false;
-        testRec.interimResults = true;
-
-        testRec.onstart = () => {
-            box.innerHTML = '✅ <b>Altoparlante:</b> OK<br>🎤 <b>Microfono ATTIVO:</b> Pronuncia ora una parola di prova...';
-        };
-        testRec.onresult = (ev) => {
-            const detto = ev.results[ev.results.length - 1][0].transcript;
-            box.innerHTML = `✅ <b>Altoparlante:</b> OK<br>✅ <b>Microfono OK:</b> Rilevato <i>"${detto}"</i>`;
-        };
-        testRec.onerror = (ev) => {
-            box.innerHTML = `✅ <b>Altoparlante:</b> OK<br>❌ <b>Errore Microfono:</b> ${ev.error}`;
-        };
-    }
-
-    const avviaTestMic = () => {
-        if (testRec) {
-            try { testRec.start(); } catch (e) {}
-        } else {
-            box.innerHTML = '✅ <b>Altoparlante:</b> OK<br>⚠️ SpeechRecognition non supportato su questo browser.';
+    box.textContent = 'Consenti il microfono e parla per 3 secondi.';
+    let stream;
+    testInProgress = true;
+    try {
+        if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+            throw new Error('Apri l’app con HTTPS e un certificato attendibile.');
         }
-    };
-
-    if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-        window.currentUtterance = new SpeechSynthesisUtterance("Test altoparlante attivo. Pronuncia una parola dopo il segnale.");
-        window.currentUtterance.lang = 'it-IT';
-        const voce = getVoceItaliana();
-        if (voce) window.currentUtterance.voice = voce;
-        window.currentUtterance.onend = () => { setTimeout(avviaTestMic, 250); };
-        window.currentUtterance.onerror = () => { setTimeout(avviaTestMic, 250); };
-        window.speechSynthesis.speak(window.currentUtterance);
-    } else {
-        avviaTestMic();
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const recorder = window.pipelineRecorder(stream);
+        const chunks = [];
+        recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+        const finished = new Promise((resolve, reject) => {
+            recorder.onstop = resolve;
+            recorder.onerror = reject;
+        });
+        recorder.start();
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        if (recorder.state !== 'inactive') recorder.stop();
+        await finished;
+        const blob = new Blob(chunks, { type: recorder.mimeType || chunks[0]?.type });
+        if (!blob.size) throw new Error('Nessun audio registrato.');
+        box.textContent = 'Registrazione completata. Premi Play e verifica di sentire la tua voce.';
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.src = URL.createObjectURL(blob);
+        box.appendChild(audio);
+    } catch (error) {
+        box.textContent = 'Errore microfono: ' + (error.message || error.name || 'Registrazione non disponibile');
+    } finally {
+        stream?.getTracks().forEach(track => track.stop());
+        testInProgress = false;
     }
+}
+
+function testAltoparlante() {
+    const box = document.getElementById('testFeedbackBox');
+    box.style.display = 'block';
+    if (!window.speechSynthesis) { box.textContent = 'Sintesi vocale non disponibile.'; return; }
+    const utterance = new SpeechSynthesisUtterance('Prova altoparlante Pipeline Axitea.');
+    utterance.lang = 'it-IT';
+    window.currentUtterance = utterance;
+    box.textContent = 'Ascolta la frase di prova.';
+    utterance.onerror = event => { box.textContent = 'Errore sintesi vocale: ' + event.error; };
+    window.speechSynthesis.speak(utterance);
+}
+
+function testRiconoscimento() {
+    if (testInProgress) return;
+    const box = document.getElementById('testFeedbackBox');
+    box.style.display = 'block';
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!window.isSecureContext || !SpeechRec) {
+        box.textContent = 'Riconoscimento web non disponibile. Usa HTTPS, la dettatura della tastiera iPhone oppure la modalità registrazione audio.';
+        return;
+    }
+    if (testRec) { testRec.abort(); testRec = null; }
+    const rec = new SpeechRec();
+    testRec = rec;
+    rec.lang = 'it-IT';
+    rec.continuous = false;
+    let received = false;
+    rec.onstart = () => { box.textContent = 'Parla ora, ad esempio: Prova microfono.'; };
+    rec.onresult = event => {
+        received = true;
+        box.textContent = 'Riconosciuto: ' + event.results[0][0].transcript;
+    };
+    rec.onerror = event => { received = true; box.textContent = 'Riconoscimento: ' + event.error + '. Puoi usare la dettatura della tastiera.'; };
+    rec.onend = () => { if (testRec === rec) { testRec = null; if (!received) box.textContent = 'Nessuna parola ricevuta. Riprova.'; } };
+    try { rec.start(); } catch (error) { box.textContent = error.message; }
 }
 
 function sanitizzaNomeFile(testo) {
@@ -722,7 +761,7 @@ function eseguiComandoVocale(tipoComando, testoSenzaComandi, resultIdx) {
 
 function initCommandRecognition() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
+    if (!window.isSecureContext || !SpeechRec) {
         setMicHwBar("⚠️ Browser senza SpeechRecognition (usa campo testo)", "#e67e22");
         return;
     }
@@ -733,6 +772,7 @@ function initCommandRecognition() {
     commandRecognition.interimResults = true;
 
     commandRecognition.onstart = () => {
+        recognitionRunning = true;
         setMicHwBar("🎤 Microfono ATTIVO", "#2ecc71");
     };
 
@@ -747,7 +787,7 @@ function initCommandRecognition() {
             const testo = testoOriginale.toLowerCase();
             if (!testo) continue;
 
-            if (faseCorrente === 'INTERVIEW') {
+            if (faseCorrente === 'INTERVIEW' && event.results[i].isFinal) {
                 const senzaComandi = pulisciComandiDalTesto(testoOriginale);
 
                 if (/\bsuccessiv[oa]\b|\bavanti\b|\bsalta\b/.test(testo)) {
@@ -801,50 +841,56 @@ function initCommandRecognition() {
         }
     };
 
-    commandRecognition.onerror = (e) => {
-        if (e.error !== 'no-speech' && e.error !== 'aborted') {
-            setMicHwBar("⚠️ Mic: " + e.error, "#e74c3c");
+    commandRecognition.onerror = (event) => {
+        if (!['no-speech', 'aborted'].includes(event.error)) {
+            recognitionEnabled = false;
+            setMicHwBar('Riconoscimento: ' + event.error + '. Tocca Riattiva Mic o usa la tastiera.', '#e74c3c');
         }
     };
-
     commandRecognition.onend = () => {
+        recognitionRunning = false;
         ultimoResultIndexProcessato = -1;
-        if (faseCorrente !== 'IDLE' && commandRecognition) {
-            setMicHwBar("⏳ Riavvio microfono...", "#f39c12");
-            setTimeout(() => {
-                if (faseCorrente !== 'IDLE' && commandRecognition) {
-                    try { commandRecognition.start(); } catch (e) {}
-                }
-            }, 250);
+        if (recognitionEnabled && faseCorrente !== 'IDLE' && !document.hidden) {
+            clearTimeout(recognitionTimer);
+            recognitionTimer = setTimeout(avviaAscoltoComandi, 500);
         }
     };
 }
 
 function riattivaMicManuale() {
-    assistenteStaParlando = false;
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-    if (commandRecognition) {
-        try { commandRecognition.abort(); } catch (e) {}
+    if (answerPending) return;
+    if (recordingMode) {
+        setMicHwBar('Modalità registrazione: usa i pulsanti e la tastiera.', '#f39c12');
+        return;
     }
-    setTimeout(() => {
-        if (!commandRecognition) initCommandRecognition();
-        if (commandRecognition) {
-            try { commandRecognition.start(); } catch (e) {}
-        }
-    }, 150);
+    assistenteStaParlando = false;
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    recognitionEnabled = true;
+    clearTimeout(recognitionTimer);
+    avviaAscoltoComandi();
 }
 
 function avviaAscoltoComandi() {
+    if (!recognitionEnabled || recognitionRunning || document.hidden) return;
     if (!commandRecognition) initCommandRecognition();
     if (commandRecognition) {
-        try { commandRecognition.start(); } catch (e) {}
-    }
+        try {
+            recognitionRunning = true;
+            commandRecognition.start();
+        } catch (error) {
+            recognitionRunning = false;
+            recognitionEnabled = false;
+            setMicHwBar('Tocca Riattiva Mic o usa la tastiera.', '#f39c12');
+        }
+    } else recognitionEnabled = false;
 }
 
 function fermaAscoltoComandi() {
     faseCorrente = 'IDLE';
+    recognitionEnabled = false;
+    clearTimeout(recognitionTimer);
     if (commandRecognition) {
-        try { commandRecognition.stop(); } catch (e) {}
+        try { commandRecognition.abort(); } catch (error) {}
     }
 }
 
@@ -856,12 +902,95 @@ function mostraComandoRilevato(msg) {
     }
 }
 
-function iniziaIntervista() {
-    if (testRec) {
-        try { testRec.abort(); } catch (e) {}
-        testRec = null;
-    }
+let answerRecorder = null;
+let answerStream = null;
+let answerPending = false;
+let answerTimer = null;
 
+async function registraRispostaAI() {
+    const button = document.getElementById('btnRispostaAI');
+    if (answerRecorder?.state === 'recording') {
+        answerRecorder.stop();
+        return;
+    }
+    if (answerPending || faseCorrente !== 'INTERVIEW' || recordingMode) return;
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        setMicHwBar('Serve HTTPS per registrare.', '#e74c3c');
+        return;
+    }
+    answerPending = true;
+    recognitionEnabled = false;
+    clearTimeout(recognitionTimer);
+    if (commandRecognition && recognitionRunning) {
+        try { commandRecognition.abort(); } catch (error) {}
+    }
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    const generation = interviewGeneration;
+    const questionIndex = indice;
+    try {
+        answerStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (generation !== interviewGeneration || faseCorrente !== 'INTERVIEW') {
+            answerStream.getTracks().forEach(track => track.stop());
+            answerPending = false;
+            return;
+        }
+        const recorder = window.pipelineRecorder(answerStream);
+        answerRecorder = recorder;
+        const chunks = [];
+        recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+        recorder.onstop = async () => {
+            clearTimeout(answerTimer);
+            answerStream?.getTracks().forEach(track => track.stop());
+            answerStream = null;
+            answerRecorder = null;
+            button.disabled = true;
+            button.textContent = 'Trascrizione in corso...';
+            try {
+                if (generation !== interviewGeneration || faseCorrente !== 'INTERVIEW' || indice !== questionIndex) return;
+                const mime = (recorder.mimeType || chunks[0]?.type || '').split(';')[0];
+                const blob = new Blob(chunks, {type: mime});
+                if (!blob.size) throw new Error('Nessun audio ricevuto.');
+                const form = new FormData();
+                form.append('audio', blob, 'risposta.' + window.pipelineAudioFormat(mime));
+                const response = await fetch('/trascrivi_risposta', {method: 'POST', body: form});
+                const result = await response.json();
+                if (!response.ok || !result.success || !result.testo) throw new Error(result.error || 'Nessuna parola riconosciuta.');
+                if (generation === interviewGeneration && faseCorrente === 'INTERVIEW' && indice === questionIndex) {
+                    const testo = [rispostaCorrenteBuffer, result.testo].filter(Boolean).join(' ');
+                    aggiornaDaInputManuale(testo);
+                    aggiornaAnteprimaVisiva(testo);
+                    setMicHwBar('Risposta trascritta. Controllala e premi Successivo.');
+                }
+            } catch (error) {
+                setMicHwBar(error.message, '#e74c3c');
+            } finally {
+                answerPending = false;
+                button.disabled = false;
+                button.textContent = 'Registra risposta con AI';
+            }
+        };
+        recorder.onerror = () => {
+            answerStream?.getTracks().forEach(track => track.stop());
+            clearTimeout(answerTimer);
+            answerPending = false;
+            button.textContent = 'Registra risposta con AI';
+            setMicHwBar('Errore di registrazione. Riprova.', '#e74c3c');
+        };
+        recorder.start();
+        button.textContent = 'Ferma e trascrivi';
+        setMicHwBar('Parla ora, poi premi Ferma e trascrivi.');
+        answerTimer = setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, 45000);
+    } catch (error) {
+        answerStream?.getTracks().forEach(track => track.stop());
+        answerStream = null;
+        answerPending = false;
+        setMicHwBar(error.message, '#e74c3c');
+    }
+}
+
+function iniziaIntervista() {
+    if (testInProgress || faseCorrente !== 'IDLE') return;
+    if (testRec) { try { testRec.abort(); } catch (error) {} testRec = null; }
     audioChunks = [];
     audioBlobFinale = null;
     annullato = false;
@@ -872,49 +1001,47 @@ function iniziaIntervista() {
     ultimoTestoProvvisorio = "";
     ultimoTestoVisibileDomanda = "";
     ultimoResultIndexProcessato = -1;
-
-    const registraAncheAudio = document.getElementById('chkRegistraAudio').checked;
-
+    recordingMode = document.getElementById('chkRegistraAudio').checked;
+    document.getElementById('btnRispostaAI').style.display = recordingMode ? 'none' : 'flex';
+    recognitionEnabled = !recordingMode;
+    const generation = ++interviewGeneration;
     faseCorrente = 'INTERVIEW';
     document.getElementById('startControls').style.display = 'none';
     document.getElementById('recordingControls').style.display = 'block';
-
-    // Avvia SpeechRecognition continuo nel gesto utente e subito dopo legge la Domanda 1 (senza cancel() che svuota la prima lettura su iOS)
-    avviaAscoltoComandi();
-    setTimeout(() => {
-        mostraELeggiDomanda(true);
-    }, 150);
-
-    if (registraAncheAudio && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && typeof MediaRecorder !== 'undefined') {
-        navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
-            let options = {};
-            if (MediaRecorder.isTypeSupported('audio/webm')) {
-                options = { mimeType: 'audio/webm' };
-                audioMimeType = 'audio/webm';
-                audioEstensione = 'webm';
-            } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
-                options = { mimeType: 'audio/mp4' };
-                audioMimeType = 'audio/mp4';
-                audioEstensione = 'm4a';
-            }
-            mediaRecorder = new MediaRecorder(stream, options);
-
-            mediaRecorder.ondataavailable = (e) => {
-                if (e.data && e.data.size > 0) audioChunks.push(e.data);
-            };
-
-            mediaRecorder.onstop = () => {
-                stream.getTracks().forEach(t => t.stop());
-                if (!annullato && audioChunks.length > 0) {
-                    audioBlobFinale = new Blob(audioChunks, { type: audioMimeType });
+    if (!recordingMode) {
+        avviaAscoltoComandi();
+    } else {
+        setMicHwBar('Richiesta microfono per registrazione...', '#f39c12');
+        if (window.isSecureContext && navigator.mediaDevices?.getUserMedia) {
+            navigator.mediaDevices.getUserMedia({audio: true}).then(stream => {
+                if (generation !== interviewGeneration || faseCorrente !== 'INTERVIEW') {
+                    stream.getTracks().forEach(track => track.stop());
+                    return;
                 }
-            };
-
-            mediaRecorder.start(1000);
-        }).catch((err) => {
-            console.warn("MediaRecorder non avviato:", err);
-        });
+                activeStream = stream;
+                mediaRecorder = window.pipelineRecorder(stream);
+                mediaRecorder.ondataavailable = event => { if (event.data.size) audioChunks.push(event.data); };
+                mediaRecorder.onstop = () => {
+                    stream.getTracks().forEach(track => track.stop());
+                    activeStream = null;
+                    if (!annullato && audioChunks.length) {
+                        audioMimeType = mediaRecorder.mimeType || audioChunks[0].type;
+                        audioEstensione = window.pipelineAudioFormat(audioMimeType);
+                        audioBlobFinale = new Blob(audioChunks, {type: audioMimeType});
+                    }
+                    if (!annullato && faseCorrente === 'FINISHING') chiediComeRinominareFile();
+                };
+                mediaRecorder.onerror = () => setMicHwBar('Errore registrazione. Puoi usare la tastiera.', '#e74c3c');
+                mediaRecorder.start();
+                setMicHwBar('Registrazione attiva. Usa i pulsanti per procedere.');
+            }).catch(error => {
+                activeStream?.getTracks().forEach(track => track.stop());
+                activeStream = null;
+                setMicHwBar('Errore microfono: ' + error.message + '. Usa la tastiera.', '#e74c3c');
+            });
+        } else setMicHwBar('Serve HTTPS per registrare. Usa la tastiera.', '#e74c3c');
     }
+    mostraELeggiDomanda(true);
 }
 
 function chiediComeRinominareFile() {
@@ -979,12 +1106,17 @@ function confermaNomeFile() {
 
     const payload = costruisciPayloadStrutturato();
     const summaryEl = document.getElementById('summaryList');
-    summaryEl.innerHTML = Object.entries(payload)
-        .filter(([_, v]) => v !== "")
-        .map(([k, v]) => `<div><strong>${k}:</strong> ${v}</div>`)
-        .join("") || "<div>Nessun campo compilato</div>";
+    summaryEl.replaceChildren();
+    for (const [key, value] of Object.entries(payload)) {
+        if (value === '') continue;
+        const line = document.createElement('div');
+        line.textContent = key + ': ' + value;
+        summaryEl.appendChild(line);
+    }
+    if (!summaryEl.childElementCount) summaryEl.textContent = 'Nessun campo compilato';
 
     aggiornaNomeDownload();
+    fermaAscoltoComandi();
     faseCorrente = 'POST_AUDIO';
 }
 
@@ -1007,9 +1139,7 @@ function mostraELeggiDomanda(primaDomanda = false) {
     ultimoTestoVisibileDomanda = rispostaCorrenteBuffer;
     ultimoTestoProvvisorio = "";
     document.getElementById('manualFieldOverride').value = rispostaCorrenteBuffer;
-    document.getElementById('liveTranscriptBox').innerHTML = rispostaCorrenteBuffer
-        ? rispostaCorrenteBuffer
-        : '<span style="color:#7f8c8d;">Risposta rilevata per questo campo...</span>';
+    document.getElementById('liveTranscriptBox').textContent = rispostaCorrenteBuffer || 'Risposta rilevata per questo campo...';
 
     const badge = document.getElementById('statusBadge');
     badge.className = 'status-badge status-speaking';
@@ -1048,40 +1178,52 @@ function mostraELeggiDomanda(primaDomanda = false) {
 }
 
 function prossimaDomanda() {
+    if (answerPending) return;
     salvaRispostaCorrente();
     indice++;
     mostraELeggiDomanda(false);
 }
 
 function domandaPrecedente() {
+    if (answerPending) return;
     salvaRispostaCorrente();
     if (indice > 0) indice--;
     mostraELeggiDomanda(false);
 }
 
 function ripetiDomanda() {
+    if (answerPending) return;
     mostraELeggiDomanda(false);
 }
 
 function terminaIntervista() {
+    if (answerPending) return;
+    if (faseCorrente !== 'INTERVIEW') return;
     salvaRispostaCorrente();
+    ++interviewGeneration;
     if (turnoTimer) clearTimeout(turnoTimer);
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
     assistenteStaParlando = false;
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        faseCorrente = 'FINISHING';
         mediaRecorder.stop();
+        return;
     }
     chiediComeRinominareFile();
 }
 
 function annullaIntervista() {
     annullato = true;
+    ++interviewGeneration;
+    clearTimeout(answerTimer);
+    answerStream?.getTracks().forEach(track => track.stop());
     if (turnoTimer) clearTimeout(turnoTimer);
     fermaAscoltoComandi();
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
         mediaRecorder.stop();
     }
+    activeStream?.getTracks().forEach(track => track.stop());
     location.reload();
 }
 
@@ -1135,6 +1277,19 @@ async function salvaAudioSulTelefono() {
     document.body.removeChild(a);
     document.getElementById('saveStatus').textContent = `✅ Audio salvato: ${nomeAudio}`;
 }
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden && recognitionRunning) {
+        recognitionEnabled = false;
+        clearTimeout(recognitionTimer);
+        try { commandRecognition.abort(); } catch (error) {}
+        setMicHwBar('Microfono sospeso. Tocca Riattiva Mic.', '#f39c12');
+    }
+});
+window.addEventListener('pagehide', () => {
+    fermaAscoltoComandi();
+    activeStream?.getTracks().forEach(track => track.stop());
+    answerStream?.getTracks().forEach(track => track.stop());
+});
 </script>
 
 </body>

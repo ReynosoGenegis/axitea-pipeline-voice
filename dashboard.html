@@ -133,6 +133,11 @@
             margin-bottom: 12px;
         }
     </style>
+    <link rel="manifest" href="/static/manifest.webmanifest">
+    <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+    <meta name="theme-color" content="#2c3e50">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <script defer src="/static/pwa.js"></script>
 </head>
 <body class="body-dashboard">
 
@@ -140,7 +145,7 @@
         
         <div class="sidebar">
             <div class="sidebar-logo">
-                <img src="{{ url_for('static', filename='axitea_marchio_white.png') }}" alt="Logo" style="width: 70%; margin-bottom: 10px;">
+                <div class="sidebar-wordmark">Axitea</div>
                 <h3>Pipeline</h3>
             </div>
             <nav>
@@ -628,7 +633,7 @@ async function avviaIntervistaLive() {
         annullato = false;
         indiceDomanda = 0;
 
-        mediaRecorder = new MediaRecorder(stream);
+        mediaRecorder = window.pipelineRecorder(stream);
         mediaRecorder.ondataavailable = e => {
             if (e.data.size > 0) audioChunks.push(e.data);
         };
@@ -636,14 +641,14 @@ async function avviaIntervistaLive() {
         mediaRecorder.onstop = () => {
             stream.getTracks().forEach(track => track.stop());
             document.getElementById('liveInterviewBox').style.display = 'none';
-            window.speechSynthesis.cancel();
+            if (window.speechSynthesis) window.speechSynthesis.cancel();
             voceAssistenteAttiva = false;
             fermaComandiDesktop();
 
             if (!annullato && audioChunks.length > 0) {
                 const audioBlob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
                 const ts = new Date().toISOString().slice(0,16).replace(/[:T]/g, '-');
-                const nomeFile = `PuzzlePipeline_${ts}.webm`;
+                const nomeFile = `PuzzlePipeline_${ts}.${window.pipelineAudioFormat(audioBlob.type)}`;
 
                 const dlBtn = document.getElementById('btnSalvaAudioLocale');
                 dlBtn.href = URL.createObjectURL(audioBlob);
@@ -656,7 +661,7 @@ async function avviaIntervistaLive() {
 
         mediaRecorder.start();
         intervistaAttiva = true;
-        avviaComandiDesktop();
+        if (!/iPhone|iPad|iPod/.test(navigator.userAgent) && !(navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) avviaComandiDesktop();
         document.getElementById('liveInterviewBox').style.display = 'block';
         leggiDomandaCorrente();
 
@@ -708,7 +713,7 @@ function annullaIntervistaLive() {
 
 // --- 4. DETTATURA RAPIDA SUL CAMPO NOTE ---
 function startDictation(idCampo) {
-    if (window.hasOwnProperty('webkitSpeechRecognition') || window.hasOwnProperty('speechRecognition')) {
+    if (window.isSecureContext && (window.SpeechRecognition || window.webkitSpeechRecognition)) {
         var recognition = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
         recognition.lang = "it-IT";
         recognition.continuous = true;
